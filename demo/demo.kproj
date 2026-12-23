@@ -1,0 +1,133 @@
+{
+  "version": 2,
+  "name": "Kinetik Demo",
+  "nextId": 40,
+  "bins": [
+    { "id": 10, "parent": 0, "name": "01 Footage", "expanded": true },
+    { "id": 14, "parent": 0, "name": "02 Audio SFX", "expanded": true }
+  ],
+  "assets": [
+    {
+      "id": 11,
+      "binId": 0,
+      "name": "demo_sample.mp4",
+      "path": "demo/demo_sample.mp4",
+      "hasVideo": true,
+      "hasAudio": true,
+      "isStill": false,
+      "width": 1280,
+      "height": 720,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "sampleRate": 48000,
+      "channels": 2,
+      "duration": 1524096000000,
+      "color": 4286927892
+    },
+    {
+      "id": 15,
+      "binId": 0,
+      "name": "sfx_ambient.wav",
+      "path": "demo/demo_sample.mp4",
+      "hasVideo": false,
+      "hasAudio": true,
+      "isStill": false,
+      "width": 0,
+      "height": 0,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "sampleRate": 48000,
+      "channels": 2,
+      "duration": 1524096000000,
+      "color": 4281622822
+    }
+  ],
+  "sequence": {
+    "name": "1. Main",
+    "width": 1280,
+    "height": 720,
+    "fpsNum": 30,
+    "fpsDen": 1,
+    "sampleRate": 48000,
+    "inPoint": -1,
+    "outPoint": -1,
+    "markers": [
+      { "id": 20, "tick": 508032000000, "name": "Speed Ramp In", "color": 4285322830 },
+      { "id": 21, "tick": 1778112000000, "name": "Cut Accent", "color": 4285322830 }
+    ],
+    "videoTracks": [
+      {
+        "id": 1, "type": 0, "name": "V1", "displayName": "Video 1", "muted": false, "solo": false, "locked": false, "visible": true,
+        "sourcePatch": true, "targeted": true, "heightPx": 32.0,
+        "clips": [
+          {
+            "id": 12, "assetId": 11, "linkedClipId": 13, "name": "demo_sample.mp4",
+            "start": 0, "dur": 1524096000000, "srcIn": 0, "disabled": false, "reverseSpeed": false,
+            "color": 4286927892, "blendMode": 0, "overlayMode": 1,
+            "transform": {
+              "posX": { "def": 0.5, "anim": false, "keys": [] },
+              "posY": { "def": 0.5, "anim": false, "keys": [] },
+              "scaleX": { "def": 100.0, "anim": true, "keys": [
+                { "t": 254016000000, "v": 100.0, "interp": 1, "inInf": 0.33, "inVel": 0.0, "outInf": 0.35, "outVel": 55.0 },
+                { "t": 762048000000, "v": 148.0, "interp": 1, "inInf": 0.35, "inVel": 0.0, "outInf": 0.33, "outVel": 0.0 },
+                { "t": 1270080000000, "v": 100.0, "interp": 1, "inInf": 0.33, "inVel": -40.0, "outInf": 0.33, "outVel": 0.0 }
+              ]},
+              "scaleY": { "def": 100.0, "anim": false, "keys": [] },
+              "uniform": true,
+              "rot": { "def": 0.0, "anim": false, "keys": [] },
+              "anchorX": { "def": 0.5, "anim": false, "keys": [] },
+              "anchorY": { "def": 0.5, "anim": false, "keys": [] },
+              "opacity": { "def": 100.0, "anim": false, "keys": [] },
+              "shutter": 180.0
+            },
+            "audio": { "volDb": { "def": 0.0, "anim": false, "keys": [] }, "muted": false, "trEnabled": false, "maintainPitch": false, "speedPct": { "def": 100.0, "anim": false, "keys": [] } }
+          },
+          {
+            "id": 22, "assetId": 11, "linkedClipId": 23, "name": "demo_sample.mp4",
+            "start": 1524096000000, "dur": 1524096000000, "srcIn": 0, "disabled": false, "reverseSpeed": false,
+            "color": 4286927892, "blendMode": 0, "overlayMode": 1,
+            "transform": {},
+            "audio": { "volDb": { "def": 0.0, "anim": false, "keys": [] }, "muted": false, "trEnabled": false, "maintainPitch": false, "speedPct": { "def": 100.0, "anim": false, "keys": [] } }
+          }
+        ]
+      },
+      { "id": 2, "type": 0, "name": "V2", "displayName": "Video 2", "muted": false, "solo": false, "locked": false, "visible": true, "sourcePatch": false, "targeted": false, "heightPx": 24.0, "clips": [] },
+      { "id": 5, "type": 0, "name": "V3", "displayName": "Video 3", "muted": false, "solo": false, "locked": false, "visible": true, "sourcePatch": false, "targeted": false, "heightPx": 24.0, "clips": [] }
+    ],
+    "audioTracks": [
+      {
+        "id": 3, "type": 1, "name": "A1", "displayName": "Audio 1", "muted": false, "solo": false, "locked": false, "visible": true,
+        "sourcePatch": true, "targeted": true, "heightPx": 68.0,
+        "clips": [
+          {
+            "id": 13, "assetId": 11, "linkedClipId": 12, "name": "demo_sample.mp4",
+            "start": 0, "dur": 1524096000000, "srcIn": 0, "disabled": false, "reverseSpeed": false,
+            "color": 4285876242, "blendMode": 0, "overlayMode": 2,
+            "transform": {},
+            "audio": { "volDb": { "def": 0.0, "anim": false, "keys": [] }, "muted": false, "trEnabled": false, "maintainPitch": false, "speedPct": { "def": 100.0, "anim": false, "keys": [] } }
+          },
+          {
+            "id": 23, "assetId": 11, "linkedClipId": 22, "name": "demo_sample.mp4",
+            "start": 1524096000000, "dur": 1524096000000, "srcIn": 0, "disabled": false, "reverseSpeed": false,
+            "color": 4285876242, "blendMode": 0, "overlayMode": 2,
+            "transform": {},
+            "audio": { "volDb": { "def": 0.0, "anim": false, "keys": [] }, "muted": false, "trEnabled": false, "maintainPitch": false, "speedPct": { "def": 100.0, "anim": false, "keys": [] } }
+          }
+        ]
+      },
+      { "id": 4, "type": 1, "name": "A2", "displayName": "Audio 2", "muted": false, "solo": false, "locked": false, "visible": true, "sourcePatch": false, "targeted": false, "heightPx": 68.0, "clips": [] },
+      {
+        "id": 6, "type": 1, "name": "A3", "displayName": "Microphone", "muted": false, "solo": false, "locked": false, "visible": true, "sourcePatch": false, "targeted": false, "heightPx": 48.0,
+        "clips": [
+          {
+            "id": 24, "assetId": 15, "linkedClipId": 0, "name": "sfx_ambient.wav",
+            "start": 1016064000000, "dur": 1524096000000, "srcIn": 0, "disabled": false, "reverseSpeed": false,
+            "color": 4281622822, "blendMode": 0, "overlayMode": 2,
+            "transform": {},
+            "audio": { "volDb": { "def": 0.0, "anim": false, "keys": [] }, "muted": false, "trEnabled": false, "maintainPitch": false, "speedPct": { "def": 100.0, "anim": false, "keys": [] } }
+          }
+        ]
+      }
+    ]
+  }
+}
