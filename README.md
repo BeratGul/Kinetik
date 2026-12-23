@@ -8,6 +8,7 @@
     <img src="https://img.shields.io/badge/Export-NVENC%20Zero--Copy-76B900?style=flat-square" alt="NVENC Zero-Copy" />
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64" />
     <img src="https://img.shields.io/badge/Release-v0.2--alpha-2EA44F?style=flat-square" alt="v0.2-alpha" />
+    <img src="https://img.shields.io/badge/License-GPLv3-blue?style=flat-square" alt="License: GPLv3" />
   </p>
 </div>
 
@@ -93,7 +94,7 @@ flowchart LR
 ## Quick Start
 
 ### Pre-Built Binary
-The latest pre-built download is **v0.1-alpha** (`Kinetik-v0.1-alpha-win64.zip` on the Releases page). For 0.2, build from source as shown below.
+Download `Kinetik-v0.2-alpha-win64.zip` from the [v0.2-alpha release](https://github.com/BeratGul/Kinetik/releases/tag/v0.2-alpha), extract it, and run `Kinetik.exe`. If Windows reports a missing `VCRUNTIME140.dll` or `MSVCP140.dll`, install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 ### Build from Source
 
@@ -107,9 +108,9 @@ Dependencies (Dear ImGui, `nlohmann/json`, FFmpeg dev/runtime binaries) are fetc
 
 ---
 
-## Third-Party Assets
+## License
 
-- Source Sans Pro by Adobe, under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
+Kinetik is free software under the [GNU General Public License version 3](LICENSE). Bundled components and their licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Kinetik is an independent project and is not affiliated with or endorsed by Adobe.
 
