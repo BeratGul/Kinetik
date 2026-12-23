@@ -1,3 +1,4 @@
+#include "ui/icons.h"
 #include "ui/keybind_imgui.h"
 #include "ui/modals.h"
 #include "ui/theme.h"
@@ -29,7 +30,7 @@ bool AppendNow(AppState& state, EntityId assetId, TickTime dropTick, int targetV
     state.history.PushSnapshot(state.project);
     const EntityId cid = AppendAssetToTimeline(state.project, assetId, dropTick, targetV, targetA);
     state.sequenceActive = true;
-    state.SelectSingleClip(cid);
+    state.SelectClipsWithLink(cid);
     state.MarkAudioDirty();
     state.SetToast("Added " + asset->name);
     return true;
@@ -628,6 +629,170 @@ void DrawModals(AppState& state) {
         }
         ImGui::EndPopup();
     }
+
+    // ---------- Preferences Modal (Ctrl+,) ----------
+    static bool s_prefsLoaded = false;
+    static Preferences s_prefsDraft;
+    static int s_prefsCategory = 0;
+    if (state.showPreferencesModal) {
+        if (!s_prefsLoaded) {
+            s_prefsDraft = state.prefs;
+            s_prefsLoaded = true;
+        }
+        ImGui::OpenPopup("Preferences");
+    } else {
+        s_prefsLoaded = false;
+    }
+
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+    if (ImGui::BeginPopupModal("Preferences", &state.showPreferencesModal, ImGuiWindowFlags_NoResize)) {
+        const char* kCats[] = { "General", "Appearance", "Audio", "Playback", "Timeline", "Auto Save", "Memory" };
+        const float sideW = 164.0f;
+        const float bodyH = 428.0f;
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.086f, 0.086f, 0.094f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+        ImGui::BeginChild("##PrefsSide", ImVec2(sideW, bodyH), true);
+        for (int i = 0; i < 7; ++i) {
+            const bool active = (s_prefsCategory == i);
+            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.024f, 0.424f, 0.906f, 0.95f));
+            if (ImGui::Selectable(kCats[i], active, 0, ImVec2(0.0f, 26.0f))) s_prefsCategory = i;
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        ImGui::SameLine(0.0f, 12.0f);
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.114f, 0.114f, 0.120f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 12.0f));
+        ImGui::BeginChild("##PrefsBody", ImVec2(0.0f, bodyH), true);
+        ImGui::TextUnformatted(kCats[s_prefsCategory]);
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        auto rowLabel = [](const char* lbl) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(lbl);
+            ImGui::SameLine(230.0f);
+        };
+
+        switch (s_prefsCategory) {
+        case 0: // General
+            rowLabel("Still / Text Default Duration (s)");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragFloat("##pStillDur", &s_prefsDraft.defaultStillDurationSec, 0.5f, 0.5f, 120.0f, "%.1f s");
+            rowLabel("Default Transition Duration");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragInt("##pTransFr", &s_prefsDraft.defaultTransitionFrames, 1.0f, 1, 300, "%d frames");
+            ImGui::Spacing();
+            ImGui::Checkbox("Show Tooltips", &s_prefsDraft.showTooltips);
+            break;
+        case 1: { // Appearance
+            const char* accents[] = { "Studio Blue", "Cyan", "Violet" };
+            rowLabel("Accent Highlight");
+            icons::DrawStudioCombo("##pAccent", &s_prefsDraft.accentPreset, accents, 3, 180.0f);
+            rowLabel("Timeline Clip Corner Radius");
+            ImGui::SetNextItemWidth(180.0f);
+            ImGui::SliderFloat("##pClipR", &s_prefsDraft.clipCornerRadius, 0.0f, 8.0f, "%.1f px");
+            rowLabel("Scrollbar Thickness");
+            ImGui::SetNextItemWidth(180.0f);
+            ImGui::SliderFloat("##pScrollSz", &s_prefsDraft.scrollbarSize, 8.0f, 20.0f, "%.0f px");
+            break;
+        }
+        case 2: // Audio
+            ImGui::Checkbox("Play audio while scrubbing", &s_prefsDraft.audioScrubbing);
+            ImGui::Spacing();
+            rowLabel("Default Audio Fade Length");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragInt("##pFadeFr", &s_prefsDraft.defaultAudioFadeFrames, 1.0f, 1, 240, "%d frames");
+            rowLabel("Master Output Gain (dB)");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::SliderFloat("##pMasterDb", &s_prefsDraft.masterVolumeDb, -48.0f, 12.0f, "%.1f dB");
+            break;
+        case 3: { // Playback
+            const char* resItems[] = { "Full", "1/2", "1/4" };
+            int resIdx = (s_prefsDraft.defaultPlaybackDownsample == 2) ? 1 : (s_prefsDraft.defaultPlaybackDownsample == 4 ? 2 : 0);
+            rowLabel("Default Playback Resolution");
+            if (icons::DrawStudioCombo("##pPbRes", &resIdx, resItems, 3, 160.0f)) {
+                s_prefsDraft.defaultPlaybackDownsample = (resIdx == 1) ? 2 : (resIdx == 2 ? 4 : 1);
+            }
+            ImGui::Spacing();
+            ImGui::Checkbox("Loop Playback by Default", &s_prefsDraft.loopPlayback);
+            ImGui::Checkbox("High Quality Playback", &s_prefsDraft.highQualityPlayback);
+            ImGui::Checkbox("Show Dropped Frame Indicator", &s_prefsDraft.showDroppedFrameIndicator);
+            break;
+        }
+        case 4: // Timeline
+            rowLabel("Default Video Track Height");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::SliderFloat("##pVTrackH", &s_prefsDraft.defaultVideoTrackH, 24.0f, 120.0f, "%.0f px");
+            rowLabel("Default Audio Track Height");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::SliderFloat("##pATrackH", &s_prefsDraft.defaultAudioTrackH, 28.0f, 140.0f, "%.0f px");
+            ImGui::Spacing();
+            ImGui::Checkbox("Snap in Timeline by Default", &s_prefsDraft.snapEnabled);
+            ImGui::Checkbox("Linked Selection by Default", &s_prefsDraft.linkedSelection);
+            ImGui::Checkbox("Show Video Thumbnails", &s_prefsDraft.showVideoThumbnails);
+            ImGui::Checkbox("Show Audio Waveforms", &s_prefsDraft.showAudioWaveforms);
+            ImGui::Checkbox("Show FX Badges", &s_prefsDraft.showFxBadges);
+            break;
+        case 5: // Auto Save
+            ImGui::Checkbox("Automatically save projects", &s_prefsDraft.autoSaveEnabled);
+            ImGui::Spacing();
+            rowLabel("Automatically Save Every");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragInt("##pAsMin", &s_prefsDraft.autoSaveIntervalMin, 1.0f, 1, 60, "%d min");
+            rowLabel("Maximum Project Versions");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragInt("##pAsMax", &s_prefsDraft.maxAutoSaveVersions, 1.0f, 1, 50, "%d");
+            break;
+        case 6: // Memory
+            rowLabel("Decoder Frame Cache Size");
+            ImGui::SetNextItemWidth(180.0f);
+            ImGui::SliderInt("##pCacheFr", &s_prefsDraft.decoderCacheFrames, 32, 512, "%d frames");
+            ImGui::Spacing();
+            ImGui::TextDisabled("Changes apply immediately to UI theme and editing defaults.");
+            break;
+        default: break;
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        ImGui::Spacing();
+        if (ImGui::Button("Reset Defaults", ImVec2(120.0f, 26.0f))) {
+            s_prefsDraft = Preferences{};
+        }
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 180.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.024f, 0.424f, 0.906f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        if (ImGui::Button("OK", ImVec2(84.0f, 26.0f))) {
+            state.prefs = s_prefsDraft;
+            state.ApplyPreferences();
+            ApplyKinetikTheme(1.0f, state.prefs.scrollbarSize, state.prefs.accentPreset);
+            if (!state.prefsFilePath.empty()) {
+                SavePreferencesToFile(state.prefsFilePath, state.prefs);
+            }
+            state.SetToast("Preferences saved");
+            s_prefsLoaded = false;
+            state.showPreferencesModal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(84.0f, 26.0f))) {
+            s_prefsLoaded = false;
+            state.showPreferencesModal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
 }
 
 } // namespace kinetik::ui

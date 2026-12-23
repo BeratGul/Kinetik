@@ -10,22 +10,22 @@ namespace kinetik::ui {
 
 namespace {
 
-bool DrawVecButton(const UiAssets& assets, const char* id, float w, float h, const char* tip, bool active,
-                   UiIcon pIcon, void (*drawFn)(ImDrawList*, ImVec2, float, ImU32))
-{
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+// Icon button centred on (cx, cy).
+bool MonitorButton(AppState& state, const char* id, UiIcon icon, float cx, float cy, const char* tip,
+                   bool active = false, bool dimmed = false, float iconPx = 17.0f) {
+    const float half = Px(12.0f);
+    const ImVec2 p0(std::round(cx) - half, std::round(cy) - half);
+    const ImVec2 p1(p0.x + half * 2.0f, p0.y + half * 2.0f);
+    ImGui::SetCursorScreenPos(p0);
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(half * 2.0f, half * 2.0f));
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (active) dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(6, 108, 231, 90), 3.0f);
-    else if (hovered) dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), kColBgHover, 3.0f);
-    const ImU32 col = active ? kColAccentBright : (hovered ? kColTextBright : kColText);
-    const ImVec2 c(p0.x + w * 0.5f, p0.y + h * 0.5f);
-    if (!DrawUiIcon(dl, assets, pIcon, c, std::min(w, h) * 0.78f, col)) {
-        drawFn(dl, c, std::min(w, h) * 0.30f, col);
-    }
-    if (hovered && tip) ImGui::SetTooltip("%s", tip);
-    return clicked;
+    if (active) dl->AddRectFilled(p0, p1, kColBtnActive, Px(4.0f));
+    else if (hovered && !dimmed) dl->AddRectFilled(p0, p1, kColBgHover, Px(4.0f));
+    DrawUiIcon(dl, state.assets, icon, ImVec2(p0.x + half, p0.y + half), Px(iconPx),
+               dimmed ? kColDisabled : ((active || hovered) ? kColTextBright : kColIcon));
+    if (hovered && tip && state.prefs.showTooltips) ImGui::SetTooltip("%s", tip);
+    return clicked && !dimmed;
 }
 
 Clip* FindSelectedVideoClipAtPlayhead(AppState& state) {
@@ -154,14 +154,14 @@ void DrawMotionDirectManipulation(
 } // namespace
 
 void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     const bool hasSeq = (state.sequenceActive || state.HasAnyClips());
-    const std::string progTitle = std::string("  Program: ") + (hasSeq ? state.project.sequence.name : "(no sequences)") + "      ###Program";
+    const std::string progTitle = std::string("Program: ") + (hasSeq ? state.project.sequence.name : "(no sequences)") + "###Program";
     ImGui::Begin(progTitle.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float barH = 38.0f;
-    const float viewH = std::max(48.0f, avail.y - barH - 4.0f);
+    const float barH = Px(56.0f);
+    const float viewH = std::max(48.0f, avail.y - barH);
     const float viewW = std::max(48.0f, avail.x);
     const float rOff = state.showProgramRulers ? 14.0f : 0.0f;
 
@@ -200,7 +200,7 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
         const float imgAreaH = std::max(32.0f, viewH - rOff);
         const float seqAspect = static_cast<float>(std::max(1, state.project.sequence.width)) /
                                 static_cast<float>(std::max(1, state.project.sequence.height));
-        float drawW = imgAreaW - 8.0f;
+        float drawW = imgAreaW - Px(26.0f);
         float drawH = drawW / seqAspect;
         if (drawH > imgAreaH - 8.0f) {
             drawH = imgAreaH - 8.0f;
@@ -237,7 +237,7 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
                         const float gx1 = std::min(visX1, ox + (ci + 1) * cell);
                         if (gx1 <= gx0) continue;
                         dl->AddRectFilled(ImVec2(gx0, gy0), ImVec2(gx1, gy1),
-                                          ((ri + ci) & 1) ? IM_COL32(40, 40, 42, 255) : IM_COL32(29, 29, 29, 255));
+                                          ((ri + ci) & 1) ? IM_COL32(40, 40, 42, 255) : kColBgPanel);
                     }
                 }
             }
@@ -279,6 +279,26 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
         } else if (hasSeq && srv) {
             dl->AddImage(reinterpret_cast<ImTextureID>(srv), ImVec2(ox, oy), ImVec2(ox + drawW, oy + drawH));
             DrawMotionDirectManipulation(state, dl, ox, oy, drawW, drawH);
+            if (state.tool == ToolMode::Type) {
+                ImGui::SetCursorScreenPos(ImVec2(ox, oy));
+                ImGui::InvisibleButton("##TypeClickZone", ImVec2(std::max(1.0f, drawW), std::max(1.0f, drawH)));
+                if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+                if (ImGui::IsItemClicked(0)) {
+                    const ImVec2 mp = ImGui::GetIO().MousePos;
+                    const double nx = std::clamp<double>((mp.x - ox) / std::max(1.0f, drawW), 0.05, 0.95);
+                    const double ny = std::clamp<double>((mp.y - oy) / std::max(1.0f, drawH), 0.05, 0.95);
+                    state.history.PushSnapshot(state.project);
+                    const EntityId tid = AddTextClip(state.project, state.playhead, "New Text", -1,
+                                                     SecondsToTicks(state.prefs.defaultStillDurationSec));
+                    if (Clip* tc = state.project.sequence.FindClipById(tid)) {
+                        tc->transform.posX.defaultValue = nx;
+                        tc->transform.posY.defaultValue = ny;
+                    }
+                    state.sequenceActive = true;
+                    state.SelectSingleClip(tid);
+                    state.SetToast("Added Text Layer");
+                }
+            }
         }
         if (state.showSafeMargins) {
             const ImU32 smCol = IM_COL32(230, 230, 235, 130);
@@ -309,125 +329,116 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
         }
     }
 
-    // Bottom Program Monitor Control Bar (explicit Y centerline alignment)
-    const float barTopY = curPos.y + viewH + 8.0f;
-    const float barBtnH = 22.0f;
-    const float textOffY = std::max(0.0f, (barBtnH - ImGui::GetFontSize()) * 0.5f);
+    // Row 1: timecode, dropped-frame dot, zoom | resolution, settings, duration
+    const float panelX1 = curPos.x + viewW;
+    const float row1Y = std::round(curPos.y + avail.y - Px(41.0f));
+    const float row2Y = std::round(curPos.y + avail.y - Px(17.0f));
+    const float comboY = row1Y - Px(11.0f);
     const std::string tcStr = FormatTimecode(state.playhead, state.project.sequence.fps);
-    const ImVec2 tcSz = ImGui::CalcTextSize(tcStr.c_str());
-    ImGui::SetCursorScreenPos(ImVec2(curPos.x + 6.0f, barTopY + textOffY));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.216f, 0.580f, 1.0f, 1.0f));
-    ImGui::TextUnformatted(tcStr.c_str());
-    ImGui::PopStyleColor();
-
-    // Green/yellow Dropped Frame Indicator dot beside timecode
+    const ImVec2 tcSz = DrawTextAt(dl, state.boldFont, kFontTc, curPos.x + Px(20.0f), row1Y, kColAccentBright, tcStr.c_str());
+    const float dotX = curPos.x + Px(20.0f) + tcSz.x + Px(34.0f);
     if (state.showDroppedFrameIndicator) {
-        const ImVec2 dotC(curPos.x + 6.0f + tcSz.x + 14.0f, barTopY + barBtnH * 0.5f);
         const bool hasDrops = (state.droppedFrameCount > 0 || state.droppedFrameFlashTimer > 0.0);
-        dl->AddCircleFilled(dotC, 3.2f, hasDrops ? IM_COL32(235, 196, 48, 255) : IM_COL32(62, 196, 98, 255));
-        ImGui::SetCursorScreenPos(ImVec2(dotC.x - 7.0f, dotC.y - 7.0f));
-        ImGui::InvisibleButton("##dfi", ImVec2(14.0f, 14.0f));
+        dl->AddCircleFilled(ImVec2(dotX, row1Y), Px(4.0f), hasDrops ? IM_COL32(235, 196, 48, 255) : IM_COL32(53, 187, 139, 255), 16);
+        ImGui::SetCursorScreenPos(ImVec2(dotX - 8.0f, row1Y - 8.0f));
+        ImGui::InvisibleButton("##dfi", ImVec2(16.0f, 16.0f));
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Dropped Frame Indicator\nFrames dropped during playback: %d", state.droppedFrameCount);
         }
     }
 
-    ImGui::SetCursorScreenPos(ImVec2(curPos.x + 6.0f + tcSz.x + 28.0f, barTopY + 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::SetNextItemWidth(62.0f);
+    ImGui::SetCursorScreenPos(ImVec2(dotX + Px(21.0f), comboY));
     const char* zoomLabels[] = { "Fit", "10%", "25%", "50%", "75%", "100%", "150%", "200%", "400%" };
     const float zoomVals[] = { 0.0f, 0.10f, 0.25f, 0.50f, 0.75f, 1.0f, 1.5f, 2.0f, 4.0f };
     int zIdx = 0;
     for (int i = 0; i < 9; ++i) { if (std::fabs(state.programZoom - zoomVals[i]) < 0.01f) zIdx = i; }
-    if (ImGui::Combo("##Zoom", &zIdx, zoomLabels, 9)) state.programZoom = zoomVals[zIdx];
-    ImGui::PopStyleVar();
+    if (icons::DrawStudioCombo("##Zoom", &zIdx, zoomLabels, 9, Px(75.0f))) state.programZoom = zoomVals[zIdx];
 
-    // Customizable transport vector buttons
-    struct TransportBtnDef { int id; const char* tip; float w; UiIcon icon; };
+    // Row 2: customizable transport, centred on Play
+    struct TransportBtnDef { const char* tip; UiIcon icon; };
     static const TransportBtnDef kAllProgBtns[] = {
-        { 0,  "Mark In (I)",          24.0f, UiIcon::MarkIn },
-        { 1,  "Mark Out (O)",         24.0f, UiIcon::MarkOut },
-        { 2,  "Global FX Mute",       22.0f, UiIcon::GlobalFxMute },
-        { 3,  "Step Back (Left)",     24.0f, UiIcon::StepBack },
-        { 4,  "Play / Pause (Space)", 26.0f, UiIcon::Play },
-        { 5,  "Step Forward (Right)", 24.0f, UiIcon::StepForward },
-        { 6,  "Toggle Audio Mute",    22.0f, UiIcon::Speaker },
-        { 7,  "Add Marker (M)",       22.0f, UiIcon::AddMarker },
-        { 8,  "Export Frame (BMP)",   22.0f, UiIcon::Snapshot },
-        { 9,  "Loop Playback",        22.0f, UiIcon::Loop },
-        { 10, "Safe Margins",         22.0f, UiIcon::SplitView },
+        { "Mark In (I)", UiIcon::MarkIn },
+        { "Mark Out (O)", UiIcon::MarkOut },
+        { "Global FX Mute", UiIcon::GlobalFxMute },
+        { "Step Back (Left)", UiIcon::StepBack },
+        { "Play / Pause (Space)", UiIcon::Play },
+        { "Step Forward (Right)", UiIcon::StepForward },
+        { "Toggle Audio Mute", UiIcon::Speaker },
+        { "Add Marker (M)", UiIcon::AddMarker },
+        { "Export Frame (BMP)", UiIcon::Snapshot },
+        { "Loop Playback", UiIcon::Loop },
+        { "Safe Margins", UiIcon::SplitView },
+        { "Show Rulers", UiIcon::Rulers },
+        { "Show Guides", UiIcon::Guides },
     };
-    auto drawTransportBtn = [&](int btnId, const char* idPrefix, float bw) -> bool {
-        switch (btnId) {
-        case 0: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Mark In (I)", state.project.sequence.inPoint >= 0, UiIcon::MarkIn, icons::DrawMarkIn);
-        case 1: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Mark Out (O)", state.project.sequence.outPoint >= 0, UiIcon::MarkOut, icons::DrawMarkOut);
-        case 2: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Global FX Mute", state.globalFxMute, UiIcon::GlobalFxMute, icons::DrawFxMuteIcon);
-        case 3: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Step Back (Left)", false, UiIcon::StepBack, icons::DrawStepBack);
-        case 4: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Play / Pause (Space)", state.playing,
-                                     state.playing ? UiIcon::Pause : UiIcon::Play,
-                                     state.playing ? icons::DrawPause : icons::DrawPlay);
-        case 5: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Step Forward (Right)", false, UiIcon::StepForward, icons::DrawStepForward);
-        case 6: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Toggle Audio Mute", state.masterMuted,
-                                     state.masterMuted ? UiIcon::AudioMute : UiIcon::Speaker,
-                                     [](ImDrawList* d, ImVec2 c, float r, ImU32 col) { icons::DrawSpeaker(d, c, r, col, false); });
-        case 7: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Add Marker (M)", false, UiIcon::AddMarker, icons::DrawMarker);
-        case 8: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Export Frame (BMP)", false, UiIcon::Snapshot, icons::DrawCamera);
-        case 9: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Loop Playback", state.loopPlayback, UiIcon::Loop, icons::DrawResetArrow);
-        case 10: return DrawVecButton(state.assets, idPrefix, bw, barBtnH, "Safe Margins", state.showSafeMargins, UiIcon::SplitView, icons::DrawGridView);
-        default: return false;
-        }
-    };
-
-    float transportW = 0.0f;
-    for (int id : state.progTransportButtons) {
-        if (id >= 0 && id < 11) transportW += kAllProgBtns[id].w + 2.0f;
-    }
-    const float centerX = curPos.x + std::max(tcSz.x + 92.0f, (viewW - transportW) * 0.5f);
+    constexpr int kProgBtnCount = static_cast<int>(sizeof(kAllProgBtns) / sizeof(kAllProgBtns[0]));
     if (state.showTransportControls) {
-        ImGui::SetCursorScreenPos(ImVec2(centerX, barTopY));
-        for (size_t i = 0; i < state.progTransportButtons.size(); ++i) {
+        std::vector<float> offs;
+        float x = 0.0f, playX = -1.0f;
+        int prev = -1;
+        for (int id : state.progTransportButtons) {
+            if (prev == 5 && id == 6) x += Px(16.0f); // small gap between transport and audio
+            if (id == 4) playX = x;
+            offs.push_back(x);
+            x += Px(32.0f);
+            prev = id;
+        }
+        const float anchor = (playX >= 0.0f) ? playX : std::max(0.0f, x - Px(32.0f)) * 0.5f;
+        const float centerX = curPos.x + viewW * 0.5f;
+        const TickTime frame = FrameDurationTicks(state.project.sequence.fps);
+        for (size_t i = 0; i < offs.size(); ++i) {
             const int bid = state.progTransportButtons[i];
-            if (bid < 0 || bid >= 11) continue;
-            if (i > 0) ImGui::SameLine(0.0f, 2.0f);
+            if (bid < 0 || bid >= kProgBtnCount) continue;
+            bool active = false;
+            UiIcon icon = kAllProgBtns[bid].icon;
+            switch (bid) {
+            case 0: active = state.project.sequence.inPoint >= 0; break;
+            case 1: active = state.project.sequence.outPoint >= 0; break;
+            case 2: active = state.globalFxMute; break;
+            case 4: if (state.playing) icon = UiIcon::Pause; break;
+            case 6: if (state.masterMuted) icon = UiIcon::AudioMute; break;
+            case 9: active = state.loopPlayback; break;
+            case 10: active = state.showSafeMargins; break;
+            case 11: active = state.showProgramRulers; break;
+            case 12: active = state.showProgramGuides; break;
+            default: break;
+            }
             char idBuf[24];
             std::snprintf(idBuf, sizeof(idBuf), "##ptb%d", bid);
-            if (drawTransportBtn(bid, idBuf, kAllProgBtns[bid].w)) {
-                switch (bid) {
-                case 0: state.project.sequence.inPoint = state.playhead; break;
-                case 1: state.project.sequence.outPoint = state.playhead; break;
-                case 2: state.globalFxMute = !state.globalFxMute; break;
-                case 3: state.playing = false; state.audioEngine.Pause(); state.SeekTo(state.playhead - FrameDurationTicks(state.project.sequence.fps)); break;
-                case 4: state.TogglePlay(); break;
-                case 5: state.playing = false; state.audioEngine.Pause(); state.SeekTo(state.playhead + FrameDurationTicks(state.project.sequence.fps)); break;
-                case 6: state.masterMuted = !state.masterMuted; break;
-                case 7: state.history.PushSnapshot(state.project); AddOrToggleMarker(state.project, state.playhead); break;
-                case 8: state.requestSnapshot = true; break;
-                case 9: state.loopPlayback = !state.loopPlayback; break;
-                case 10: state.showSafeMargins = !state.showSafeMargins; break;
-                default: break;
-                }
+            if (!MonitorButton(state, idBuf, icon, centerX + offs[i] - anchor, row2Y, kAllProgBtns[bid].tip, active)) continue;
+            switch (bid) {
+            case 0: state.project.sequence.inPoint = state.playhead; break;
+            case 1: state.project.sequence.outPoint = state.playhead; break;
+            case 2: state.globalFxMute = !state.globalFxMute; break;
+            case 3: state.playing = false; state.audioEngine.Pause(); state.SeekTo(state.playhead - frame); break;
+            case 4: state.TogglePlay(); break;
+            case 5: state.playing = false; state.audioEngine.Pause(); state.SeekTo(state.playhead + frame); break;
+            case 6: state.masterMuted = !state.masterMuted; break;
+            case 7: state.history.PushSnapshot(state.project); AddOrToggleMarker(state.project, state.playhead); break;
+            case 8: state.requestSnapshot = true; break;
+            case 9: state.loopPlayback = !state.loopPlayback; break;
+            case 10: state.showSafeMargins = !state.showSafeMargins; break;
+            case 11: state.showProgramRulers = !state.showProgramRulers; break;
+            case 12: state.showProgramGuides = !state.showProgramGuides; break;
+            default: break;
             }
         }
     }
 
-    // Right side: Bordered Full v + Wrench + sequence duration + '+' Button Editor
     const std::string durStr = FormatTimecode(state.project.sequence.Duration(), state.project.sequence.fps);
-    const ImVec2 durSz = ImGui::CalcTextSize(durStr.c_str());
-    const float rightClusterW = 56.0f + 4.0f + 22.0f + 6.0f + durSz.x + 28.0f;
-    const float rightClusterX = curPos.x + std::max(viewW - rightClusterW, (centerX - curPos.x) + transportW + 10.0f);
-    ImGui::SetCursorScreenPos(ImVec2(rightClusterX, barTopY + 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::SetNextItemWidth(56.0f);
+    const ImVec2 durSz = DrawTextAt(dl, state.boldFont, kFontTc, panelX1 - Px(33.0f), row1Y, kColTextDim, durStr.c_str(), 1.0f);
+    const float wrenchX = panelX1 - Px(33.0f) - durSz.x - Px(21.0f);
+    ImGui::SetCursorScreenPos(ImVec2(wrenchX - Px(21.0f) - Px(65.0f), comboY));
     int resIdx = (state.playbackDownsample == 1) ? 0 : (state.playbackDownsample == 2 ? 1 : 2);
     const char* resNames[] = { "Full", "1/2", "1/4" };
-    if (ImGui::Combo("##Res", &resIdx, resNames, 3)) {
+    if (icons::DrawStudioCombo("##Res", &resIdx, resNames, 3, Px(65.0f))) {
         state.playbackDownsample = (resIdx == 0) ? 1 : (resIdx == 1 ? 2 : 4);
     }
-    ImGui::PopStyleVar();
-    ImGui::SetCursorScreenPos(ImVec2(rightClusterX + 60.0f, barTopY));
-    if (DrawVecButton(state.assets, "##wr", 22.0f, barBtnH, "Program Monitor Settings", false, UiIcon::Wrench, icons::DrawWrench)) {
+    if (MonitorButton(state, "##wr", UiIcon::Wrench, wrenchX, row1Y, "Program Monitor Settings", false, false, 16.0f) || state.openProgramPanelMenu) {
+        state.openProgramPanelMenu = false;
         ImGui::OpenPopup("##ProgWrenchMenu");
     }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
     if (ImGui::BeginPopup("##ProgWrenchMenu")) {
         bool compVideo = true;
         ImGui::MenuItem("Composite Video", nullptr, &compVideo);
@@ -452,21 +463,15 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
         ImGui::EndPopup();
     }
 
-    ImGui::SetCursorScreenPos(ImVec2(rightClusterX + 87.0f, barTopY + textOffY));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.910f, 0.910f, 0.910f, 1.0f));
-    ImGui::TextUnformatted(durStr.c_str());
-    ImGui::PopStyleColor();
-
     static std::vector<int> s_btnBackup;
-    ImGui::SetCursorScreenPos(ImVec2(curPos.x + viewW - 24.0f, barTopY));
-    if (DrawVecButton(state.assets, "##pplus", 20.0f, barBtnH, "Button Editor", false, UiIcon::Plus, icons::DrawPlusIcon)) {
+    if (MonitorButton(state, "##pplus", UiIcon::Plus, panelX1 - Px(32.0f), row2Y, "Button Editor", false, false, 15.0f)) {
         s_btnBackup = state.progTransportButtons;
         ImGui::OpenPopup("##ButtonEditorPopup");
     }
     if (ImGui::BeginPopup("##ButtonEditorPopup")) {
         ImGui::TextUnformatted("Button Editor");
         ImGui::Separator();
-        for (int i = 0; i < 11; ++i) {
+        for (int i = 0; i < kProgBtnCount; ++i) {
             if (i % 4 != 0) ImGui::SameLine(0.0f, 4.0f);
             auto it = std::find(state.progTransportButtons.begin(), state.progTransportButtons.end(), i);
             const bool active = (it != state.progTransportButtons.end());
@@ -482,27 +487,11 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
             pdl->AddRectFilled(bp0, ImVec2(bp0.x + 32.0f, bp0.y + 28.0f),
                                active ? IM_COL32(6, 108, 231, 90) : (hov ? kColBgHover : kColBgElevated), 3.0f);
             pdl->AddRect(bp0, ImVec2(bp0.x + 32.0f, bp0.y + 28.0f), active ? kColAccentBright : kColBorder, 3.0f);
-            if (!DrawUiIcon(pdl, state.assets, kAllProgBtns[i].icon, ImVec2(bp0.x + 16.0f, bp0.y + 14.0f), 16.0f, active ? IM_COL32_WHITE : kColText)) {
-                const ImVec2 bc(bp0.x + 16.0f, bp0.y + 14.0f);
-                const ImU32 bcol = active ? IM_COL32_WHITE : kColText;
-                switch (i) {
-                case 0: icons::DrawMarkIn(pdl, bc, 5.5f, bcol); break;
-                case 1: icons::DrawMarkOut(pdl, bc, 5.5f, bcol); break;
-                case 2: icons::DrawFxMuteIcon(pdl, bc, 5.5f, bcol); break;
-                case 3: icons::DrawStepBack(pdl, bc, 5.5f, bcol); break;
-                case 4: icons::DrawPlay(pdl, bc, 5.5f, bcol); break;
-                case 5: icons::DrawStepForward(pdl, bc, 5.5f, bcol); break;
-                case 6: icons::DrawSpeaker(pdl, bc, 5.5f, bcol, state.masterMuted); break;
-                case 7: icons::DrawMarker(pdl, bc, 5.5f, bcol); break;
-                case 8: icons::DrawCamera(pdl, bc, 5.5f, bcol); break;
-                case 9: icons::DrawLoop(pdl, bc, 5.5f, bcol); break;
-                default: icons::DrawSplitViewIcon(pdl, bc, 5.5f, bcol); break;
-                }
-            }
+            DrawUiIcon(pdl, state.assets, kAllProgBtns[i].icon, ImVec2(bp0.x + 16.0f, bp0.y + 14.0f), 16.0f, active ? IM_COL32_WHITE : kColText);
             if (hov) ImGui::SetTooltip("%s", kAllProgBtns[i].tip);
         }
         ImGui::Separator();
-        if (ImGui::Button("Reset Layout")) state.progTransportButtons = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+        if (ImGui::Button("Reset Layout")) state.progTransportButtons = { 11, 2, 3, 4, 5, 6, 12 };
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.024f, 0.424f, 0.906f, 1.0f));
         if (ImGui::Button("OK", ImVec2(48.0f, 0.0f))) ImGui::CloseCurrentPopup();
@@ -514,12 +503,8 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar();
 
-    if (ImGui::IsWindowFocused()) {
-        const ImVec2 wp = ImGui::GetWindowPos();
-        const ImVec2 ws = ImGui::GetWindowSize();
-        icons::DrawFocusBorder(dl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
-    }
 
     ImGui::End();
     ImGui::PopStyleVar();
@@ -528,8 +513,8 @@ void DrawMonitorView(AppState& state, GpuCompositor& compositor) {
 void DrawSourceMonitorView(AppState& state, GpuCompositor& compositor) {
     static bool s_srcVisible = true;
     const MediaAsset* asset = (state.sourceAssetId != 0) ? state.project.FindAsset(state.sourceAssetId) : nullptr;
-    const std::string srcTitle = std::string("  Source: ") + (asset ? asset->name : "(no clips)") + (s_srcVisible ? "      " : "  ") + "###Source";
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 4.0f));
+    const std::string srcTitle = std::string("Source: ") + (asset ? asset->name : "(no clips)") + "###Source";
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     s_srcVisible = ImGui::Begin(srcTitle.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
     if (!s_srcVisible) {
         ImGui::End();
@@ -538,7 +523,7 @@ void DrawSourceMonitorView(AppState& state, GpuCompositor& compositor) {
     }
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float barH = 68.0f;
+    const float barH = Px(86.0f);
     const float viewH = std::max(40.0f, avail.y - barH);
     const float viewW = std::max(40.0f, avail.x);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -549,7 +534,7 @@ void DrawSourceMonitorView(AppState& state, GpuCompositor& compositor) {
         if (asset->hasVideo) {
             if (ID3D11ShaderResourceView* srv = compositor.CompositeSingleAssetFrame(*asset, state.sourcePlayhead, state.decoderPool, 720)) {
                 const float aspect = static_cast<float>(std::max(1, asset->width)) / static_cast<float>(std::max(1, asset->height));
-                float dw = viewW - 8.0f;
+                float dw = viewW - Px(26.0f);
                 float dh = dw / aspect;
                 if (dh > viewH - 8.0f) { dh = viewH - 8.0f; dw = dh * aspect; }
                 const float ox = p0.x + (viewW - dw) * 0.5f;
@@ -562,94 +547,105 @@ void DrawSourceMonitorView(AppState& state, GpuCompositor& compositor) {
         }
     }
 
-    // ---------- Row 1: TC left, centered Page 1 v + 1/2 v, Duration right ----------
     const Rational fps = asset ? asset->fps : state.project.sequence.fps;
     const TickTime dur = asset ? asset->duration : 0;
-    const ImVec4 tcCol = asset ? ImVec4(0.216f, 0.580f, 1.0f, 1.0f) : ImVec4(0.72f, 0.72f, 0.72f, 1.0f);
-    ImGui::SetCursorScreenPos(ImVec2(p0.x + 2.0f, p0.y + viewH + 7.0f));
-    ImGui::TextColored(tcCol, "%s", FormatTimecode(asset ? state.sourcePlayhead : 0, fps).c_str());
+    const bool dim = (asset == nullptr);
+    const float x1 = p0.x + viewW;
+    const float bottom = p0.y + avail.y;
+
+    // ---------- Row 1: timecode, page, drag handles | resolution, duration ----------
+    const float row1Y = std::round(bottom - Px(71.0f));
+    const float comboY = row1Y - Px(11.0f);
+    const ImVec2 tcSz = DrawTextAt(dl, state.boldFont, kFontTc, p0.x + Px(20.0f), row1Y, dim ? kColDisabled : kColAccentBright,
+                                   FormatTimecode(asset ? state.sourcePlayhead : 0, fps).c_str());
+    DrawTextAt(dl, state.boldFont, kFontTc, x1 - Px(33.0f), row1Y, dim ? kColDisabled : kColTextDim, FormatTimecode(dur, fps).c_str(), 1.0f);
 
     static int s_pageIdx = 0;
     static int s_srcResIdx = 1;
     const char* pages[] = { "Page 1", "Page 2" };
     const char* sres[] = { "Full", "1/2", "1/4" };
-    const float midControlsW = 72.0f + 8.0f + 50.0f;
-    const float midStartX = p0.x + std::max(84.0f, (viewW - midControlsW) * 0.5f);
-    ImGui::SetCursorScreenPos(ImVec2(midStartX, p0.y + viewH + 4.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::SetNextItemWidth(72.0f);
-    ImGui::Combo("##srcPage", &s_pageIdx, pages, 2);
-    ImGui::SameLine(0.0f, 8.0f);
-    ImGui::SetNextItemWidth(50.0f);
-    ImGui::Combo("##srcRes", &s_srcResIdx, sres, 3);
-    ImGui::PopStyleVar();
+    const float resX = x1 - Px(33.0f) - tcSz.x - Px(40.0f) - Px(68.0f);
+    float cx = p0.x + Px(20.0f) + tcSz.x + Px(31.0f);
+    if (cx + Px(108.0f) < resX) {
+        if (MonitorButton(state, "##pgPrev", UiIcon::PrevPage, cx, row1Y, "Previous Page", false, dim, 12.0f)) s_pageIdx = std::max(0, s_pageIdx - 1);
+        ImGui::SetCursorScreenPos(ImVec2(cx + Px(16.0f), comboY));
+        icons::DrawStudioCombo("##srcPage", &s_pageIdx, pages, 2, Px(76.0f), dim);
+        cx += Px(108.0f);
+        if (MonitorButton(state, "##pgNext", UiIcon::NextPage, cx, row1Y, "Next Page", false, dim, 12.0f)) s_pageIdx = std::min(1, s_pageIdx + 1);
+        cx += Px(48.0f);
+    }
+    if (cx + Px(80.0f) < resX) {
+        const struct { const char* id; UiIcon icon; } kDrags[] = {
+            { "##dragV", UiIcon::FilmStrip }, { "##dragA", UiIcon::Waveform }, { "##dragAV", UiIcon::VideoAndAudio },
+        };
+        for (const auto& d : kDrags) {
+            MonitorButton(state, d.id, d.icon, cx, row1Y, "Drag Clip to Timeline", false, dim);
+            if (asset && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                const EntityId payload = asset->id;
+                ImGui::SetDragDropPayload("KINETIK_ASSET", &payload, sizeof(payload));
+                ImGui::TextUnformatted(asset->name.c_str());
+                ImGui::EndDragDropSource();
+            }
+            cx += Px(32.0f);
+        }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(resX, comboY));
+    icons::DrawStudioCombo("##srcRes", &s_srcResIdx, sres, 3, Px(68.0f), dim);
 
-    const std::string srcDurStr = FormatTimecode(dur, fps);
-    const ImVec2 srcDurSz = ImGui::CalcTextSize(srcDurStr.c_str());
-    ImGui::SetCursorScreenPos(ImVec2(p0.x + viewW - srcDurSz.x - 6.0f, p0.y + viewH + 7.0f));
-    ImGui::TextColored(ImVec4(0.86f, 0.86f, 0.86f, 1.0f), "%s", srcDurStr.c_str());
-
-    // ---------- Row 2: o========o Scrub/Zoom Rail ----------
-    const float railY = p0.y + viewH + 31.0f;
-    const float railX0 = p0.x + 6.0f;
-    const float railX1 = p0.x + viewW - 6.0f;
-    dl->AddLine(ImVec2(railX0, railY), ImVec2(railX1, railY), IM_COL32(48, 48, 52, 255), 4.0f);
-    dl->AddCircleFilled(ImVec2(railX0, railY), 4.2f, IM_COL32(28, 28, 30, 255), 10);
-    dl->AddCircle(ImVec2(railX0, railY), 4.2f, IM_COL32(146, 146, 150, 255), 10, 1.2f);
-    dl->AddCircleFilled(ImVec2(railX1, railY), 4.2f, IM_COL32(28, 28, 30, 255), 10);
-    dl->AddCircle(ImVec2(railX1, railY), 4.2f, IM_COL32(146, 146, 150, 255), 10, 1.2f);
+    // ---------- Row 2: scrub rail ----------
+    const float railY = std::round(bottom - Px(35.0f));
+    const float railX0 = p0.x + Px(12.0f);
+    const float railX1 = x1 - Px(12.0f);
+    dl->AddRectFilled(ImVec2(railX0, railY - 6.0f), ImVec2(railX1, railY + 6.0f), asset ? kColRailThumb : kColRailGroove);
+    const ImU32 ringCol = dim ? IM_COL32(96, 96, 96, 255) : IM_COL32(184, 184, 184, 255);
+    icons::DrawRailHandle(dl, ImVec2(railX0 + 6.0f, railY), false, ringCol);
+    icons::DrawRailHandle(dl, ImVec2(railX1 - 6.0f, railY), false, ringCol);
     if (asset) {
+        const float sx0 = railX0 + 14.0f, sx1 = railX1 - 14.0f;
         const float maxSec = static_cast<float>(std::max(0.1, TicksToSeconds(asset->duration)));
         const float frac = std::clamp(static_cast<float>(TicksToSeconds(state.sourcePlayhead)) / maxSec, 0.0f, 1.0f);
-        const float knobX = railX0 + (railX1 - railX0) * frac;
-        dl->AddLine(ImVec2(railX0, railY), ImVec2(knobX, railY), kColPlayhead, 2.5f);
-        dl->AddCircleFilled(ImVec2(knobX, railY), 3.6f, IM_COL32(230, 230, 235, 255));
-        ImGui::SetCursorScreenPos(ImVec2(railX0, railY - 6.0f));
-        ImGui::InvisibleButton("##srcScrub", ImVec2(std::max(20.0f, railX1 - railX0), 12.0f));
+        const float knobX = std::round(sx0 + (sx1 - sx0) * frac);
+        dl->AddRectFilled(ImVec2(knobX - 4.0f, railY - 8.0f), ImVec2(knobX + 5.0f, railY + 1.0f), kColPlayhead, 2.0f);
+        dl->AddRectFilled(ImVec2(knobX, railY), ImVec2(knobX + 1.0f, railY + 7.0f), kColPlayhead);
+        ImGui::SetCursorScreenPos(ImVec2(railX0, railY - 8.0f));
+        ImGui::InvisibleButton("##srcScrub", ImVec2(std::max(20.0f, railX1 - railX0), 16.0f));
         if (ImGui::IsItemActive()) {
-            const float nf = std::clamp((ImGui::GetIO().MousePos.x - railX0) / std::max(1.0f, railX1 - railX0), 0.0f, 1.0f);
+            const float nf = std::clamp((ImGui::GetIO().MousePos.x - sx0) / std::max(1.0f, sx1 - sx0), 0.0f, 1.0f);
             state.sourcePlayhead = SecondsToTicks(nf * maxSec);
         }
     }
 
-    // ---------- Row 3: Full Source Transport Bar (+ pinned far right) ----------
-    const float btnW = 20.0f;
-    const float rowW = 9 * btnW + 8 * 2.0f;
-    const float rowX = p0.x + std::max(2.0f, (viewW - rowW) * 0.5f);
-    ImGui::SetCursorScreenPos(ImVec2(rowX, p0.y + viewH + 41.0f));
-    DrawVecButton(state.assets, "##smk", btnW, 20.0f, "Add Marker", false, UiIcon::AddMarker, icons::DrawMarker);
-    ImGui::SameLine(0.0f, 2.0f);
-    if (DrawVecButton(state.assets, "##smi", btnW, 20.0f, "Mark Source In (I)", asset && state.sourceIn >= 0, UiIcon::MarkIn, icons::DrawMarkIn) && asset) state.sourceIn = state.sourcePlayhead;
-    ImGui::SameLine(0.0f, 2.0f);
-    if (DrawVecButton(state.assets, "##smo", btnW, 20.0f, "Mark Source Out (O)", asset && state.sourceOut >= 0, UiIcon::MarkOut, icons::DrawMarkOut) && asset) state.sourceOut = state.sourcePlayhead;
-    ImGui::SameLine(0.0f, 2.0f);
-    if (DrawVecButton(state.assets, "##ssb", btnW, 20.0f, "Step Back", false, UiIcon::StepBack, icons::DrawStepBack) && asset) state.sourcePlayhead = std::max<TickTime>(0, state.sourcePlayhead - FrameDurationTicks(asset->fps));
-    ImGui::SameLine(0.0f, 2.0f);
-    DrawVecButton(state.assets, "##spl", btnW, 20.0f, "Play", false, UiIcon::Play, icons::DrawPlay);
-    ImGui::SameLine(0.0f, 2.0f);
-    if (DrawVecButton(state.assets, "##ssf", btnW, 20.0f, "Step Forward", false, UiIcon::StepForward, icons::DrawStepForward) && asset) state.sourcePlayhead = std::min(asset->duration, state.sourcePlayhead + FrameDurationTicks(asset->fps));
-    ImGui::SameLine(0.0f, 2.0f);
-    if (DrawVecButton(state.assets, "##sins", btnW, 20.0f, "Insert to Timeline", false, UiIcon::Insert, icons::DrawInsertIcon) && asset) {
+    // ---------- Row 3: transport, centred on Play ----------
+    const float row3Y = std::round(bottom - Px(17.0f));
+    const float mid = p0.x + viewW * 0.5f;
+    auto btn = [&](const char* id, UiIcon icon, float off, const char* tip, bool active = false) {
+        const float bx = mid + Px(off);
+        if (bx < p0.x + Px(12.0f) || bx > x1 - Px(50.0f)) return false; // narrow panel: drop outer buttons
+        return MonitorButton(state, id, icon, bx, row3Y, tip, active, dim);
+    };
+    if (btn("##srv", UiIcon::SearchInSource, -207.0f, "Reveal in Project")) { state.selectedAssetId = asset->id; ImGui::SetWindowFocus("###Project"); }
+    btn("##smk", UiIcon::AddMarker, -175.0f, "Add Marker");
+    if (btn("##smi", UiIcon::MarkIn, -142.0f, "Mark Source In (I)", asset && state.sourceIn >= 0)) state.sourceIn = state.sourcePlayhead;
+    if (btn("##smo", UiIcon::MarkOut, -113.0f, "Mark Source Out (O)", asset && state.sourceOut >= 0)) state.sourceOut = state.sourcePlayhead;
+    if (btn("##sgi", UiIcon::GotoIn, -62.0f, "Go to In")) state.sourcePlayhead = std::max<TickTime>(0, state.sourceIn);
+    if (btn("##ssb", UiIcon::StepBack, -31.0f, "Step Back")) state.sourcePlayhead = std::max<TickTime>(0, state.sourcePlayhead - FrameDurationTicks(asset->fps));
+    btn("##spl", UiIcon::Play, 0.0f, "Play");
+    if (btn("##ssf", UiIcon::StepForward, 32.0f, "Step Forward")) state.sourcePlayhead = std::min(asset->duration, state.sourcePlayhead + FrameDurationTicks(asset->fps));
+    if (btn("##sgo", UiIcon::GotoOut, 65.0f, "Go to Out")) state.sourcePlayhead = (state.sourceOut >= 0) ? state.sourceOut : asset->duration;
+    if (btn("##sins", UiIcon::Insert, 113.0f, "Insert to Timeline")) {
         const TickTime sIn = (state.sourceIn >= 0) ? state.sourceIn : 0;
         const TickTime sDur = (state.sourceOut > sIn) ? (state.sourceOut - sIn) : -1;
         state.history.PushSnapshot(state.project);
         const EntityId cid = AppendAssetToTimeline(state.project, asset->id, state.playhead, -1, -1, sIn, sDur);
-        state.SelectSingleClip(cid);
+        state.SelectClipsWithLink(cid);
         state.MarkAudioDirty();
         state.SetToast("Inserted " + asset->name);
     }
-    ImGui::SameLine(0.0f, 2.0f);
-    DrawVecButton(state.assets, "##sovr", btnW, 20.0f, "Overwrite to Timeline", false, UiIcon::Overwrite, icons::DrawOverwriteIcon);
-    ImGui::SameLine(0.0f, 2.0f);
-    DrawVecButton(state.assets, "##scam", btnW, 20.0f, "Export Frame", false, UiIcon::Snapshot, icons::DrawCamera);
-    ImGui::SetCursorScreenPos(ImVec2(p0.x + viewW - 24.0f, p0.y + viewH + 41.0f));
-    DrawVecButton(state.assets, "##splus", btnW, 20.0f, "Button Editor", false, UiIcon::Plus, icons::DrawPlusIcon);
-
-    if (ImGui::IsWindowFocused()) {
-        const ImVec2 wp = ImGui::GetWindowPos();
-        const ImVec2 ws = ImGui::GetWindowSize();
-        icons::DrawFocusBorder(dl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
-    }
+    btn("##sovr", UiIcon::Overwrite, 145.0f, "Overwrite to Timeline");
+    btn("##scam", UiIcon::Snapshot, 177.0f, "Export Frame");
+    if (btn("##sprx", UiIcon::ProxyToggle, 209.0f, "Toggle Proxies")) state.SetToast("Proxies aren't available in Kinetik yet", 2.0);
+    if (btn("##sspk", state.masterMuted ? UiIcon::AudioMute : UiIcon::Speaker, 240.0f, "Toggle Audio Mute")) state.masterMuted = !state.masterMuted;
+    MonitorButton(state, "##splus", UiIcon::Plus, x1 - Px(31.0f), row3Y, "Button Editor", false, dim, 15.0f);
 
     ImGui::End();
     ImGui::PopStyleVar();

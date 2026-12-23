@@ -85,6 +85,8 @@ void ShortcutMap::BuildBaseCatalog() {
         { ShortcutAction::Copy,                   "copy",                  "Copy",                   "Application", true,  {} },
         { ShortcutAction::Paste,                  "paste",                 "Paste",                  "Application", true,  {} },
         { ShortcutAction::KeyboardShortcuts,      "keyboard_shortcuts",    "Keyboard Shortcuts",     "Application", true,  {} },
+        { ShortcutAction::Preferences,            "preferences",           "Preferences",            "Application", true,  {} },
+        { ShortcutAction::NewTextLayer,           "new_text_layer",        "New Text Layer",         "Application", true,  {} },
 
         // Timeline / Editing
         { ShortcutAction::AddEdit,                "add_edit",              "Add Edit at Playhead",   "Timeline",    false, {} },
@@ -126,6 +128,7 @@ void ShortcutMap::BuildBaseCatalog() {
         { ShortcutAction::ToolSlip,               "tool_slip",             "Slip Tool",              "Panel",       false, {} },
         { ShortcutAction::ToolHand,               "tool_hand",             "Hand Tool",              "Panel",       false, {} },
         { ShortcutAction::ToolZoom,               "tool_zoom",             "Zoom Tool",              "Panel",       false, {} },
+        { ShortcutAction::ToolType,               "tool_type",             "Type Tool",              "Panel",       false, {} },
     };
 }
 
@@ -146,6 +149,8 @@ void ShortcutMap::LoadPreset(int presetIndex) {
     set(ShortcutAction::Copy,              { { "C", true, false, false } });
     set(ShortcutAction::Paste,             { { "V", true, false, false } });
     set(ShortcutAction::KeyboardShortcuts, { { "K", true, false, true  } });
+    set(ShortcutAction::Preferences,       { { ",", true, false, false } });
+    set(ShortcutAction::NewTextLayer,      { { "T", true, false, false } });
 
     // Shared timeline defaults
     set(ShortcutAction::LinkUnlink,       { { "L", true, false, false } });
@@ -188,6 +193,7 @@ void ShortcutMap::LoadPreset(int presetIndex) {
         set(ShortcutAction::ToolSlip,               { { "Y" } });
         set(ShortcutAction::ToolHand,               { { "H" } });
         set(ShortcutAction::ToolZoom,               { { "Z" } });
+        set(ShortcutAction::ToolType,               { { "T" } });
         presetIndex_ = 1;
     } else {
         // Kinetik Default
@@ -206,6 +212,7 @@ void ShortcutMap::LoadPreset(int presetIndex) {
         set(ShortcutAction::ToolSlip,               { { "Y" } });
         set(ShortcutAction::ToolHand,               { { "H" } });
         set(ShortcutAction::ToolZoom,               { { "Z" } });
+        set(ShortcutAction::ToolType,               { { "T" } });
         presetIndex_ = 0;
     }
 }

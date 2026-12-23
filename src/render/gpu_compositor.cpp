@@ -2,11 +2,14 @@
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
+#include <objidl.h>
+#include <gdiplus.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 
 namespace kinetik {
 
@@ -301,8 +304,153 @@ TransformCB BuildIdentityCB(int32_t dstW, int32_t dstH, float opacity) {
 
 } // namespace
 
-GpuCompositor::GpuCompositor() = default;
-GpuCompositor::~GpuCompositor() = default;
+GpuCompositor::GpuCompositor() {
+    Gdiplus::GdiplusStartupInput input;
+    Gdiplus::GdiplusStartup(&gdiplusToken_, &input, nullptr);
+}
+
+GpuCompositor::~GpuCompositor() {
+    textCache_.clear();
+    if (gdiplusToken_ != 0) {
+        Gdiplus::GdiplusShutdown(gdiplusToken_);
+        gdiplusToken_ = 0;
+    }
+}
+
+namespace {
+
+uint64_t FnvMix(uint64_t h, const void* data, size_t n) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) {
+        h ^= static_cast<uint64_t>(p[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+uint64_t HashTextParams(const TextParams& tp, int32_t w, int32_t h) {
+    uint64_t hv = 14695981039346656037ULL;
+    hv = FnvMix(hv, tp.text.data(), tp.text.size());
+    hv = FnvMix(hv, tp.fontFamily.data(), tp.fontFamily.size());
+    hv = FnvMix(hv, &tp.fontSize, sizeof(tp.fontSize));
+    hv = FnvMix(hv, &tp.bold, sizeof(tp.bold));
+    hv = FnvMix(hv, &tp.italic, sizeof(tp.italic));
+    hv = FnvMix(hv, &tp.alignment, sizeof(tp.alignment));
+    hv = FnvMix(hv, tp.color, sizeof(tp.color));
+    hv = FnvMix(hv, &tp.strokeEnabled, sizeof(tp.strokeEnabled));
+    hv = FnvMix(hv, &tp.strokeWidth, sizeof(tp.strokeWidth));
+    hv = FnvMix(hv, tp.strokeColor, sizeof(tp.strokeColor));
+    hv = FnvMix(hv, &tp.shadowEnabled, sizeof(tp.shadowEnabled));
+    hv = FnvMix(hv, &tp.shadowOffsetX, sizeof(tp.shadowOffsetX));
+    hv = FnvMix(hv, &tp.shadowOffsetY, sizeof(tp.shadowOffsetY));
+    hv = FnvMix(hv, tp.shadowColor, sizeof(tp.shadowColor));
+    hv = FnvMix(hv, &tp.bgEnabled, sizeof(tp.bgEnabled));
+    hv = FnvMix(hv, &tp.bgPadding, sizeof(tp.bgPadding));
+    hv = FnvMix(hv, tp.bgColor, sizeof(tp.bgColor));
+    hv = FnvMix(hv, &tp.lineSpacing, sizeof(tp.lineSpacing));
+    hv = FnvMix(hv, &w, sizeof(w));
+    hv = FnvMix(hv, &h, sizeof(h));
+    return hv;
+}
+
+std::wstring Utf8ToWideText(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+Gdiplus::Color ToGdipColor(const float rgba[4]) {
+    auto ch = [](float v) -> BYTE { return static_cast<BYTE>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    return Gdiplus::Color(ch(rgba[3]), ch(rgba[0]), ch(rgba[1]), ch(rgba[2]));
+}
+
+} // namespace
+
+std::shared_ptr<DecodedFrame> GpuCompositor::RasterizeTextClip(const TextParams& tp, int32_t width, int32_t height) {
+    auto frame = std::make_shared<DecodedFrame>();
+    if (width <= 0 || height <= 0 || gdiplusToken_ == 0) return frame;
+
+    frame->width = width;
+    frame->height = height;
+    frame->bgra.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0);
+
+    Gdiplus::Bitmap bmp(width, height, width * 4, PixelFormat32bppARGB, frame->bgra.data());
+    Gdiplus::Graphics g(&bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+
+    const std::wstring wText = Utf8ToWideText(tp.text.empty() ? " " : tp.text);
+    const std::wstring wFont = Utf8ToWideText(tp.fontFamily.empty() ? "Segoe UI" : tp.fontFamily);
+    Gdiplus::FontFamily ff(wFont.c_str());
+    const Gdiplus::FontFamily* useFf = ff.IsAvailable() ? &ff : Gdiplus::FontFamily::GenericSansSerif();
+    int style = Gdiplus::FontStyleRegular;
+    if (tp.bold) style |= Gdiplus::FontStyleBold;
+    if (tp.italic) style |= Gdiplus::FontStyleItalic;
+
+    const float scale = static_cast<float>(height) / 1080.0f;
+    const float pxSize = std::max(8.0f, tp.fontSize * std::max(0.25f, scale));
+    Gdiplus::StringFormat fmt;
+    if (tp.alignment == 0) fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+    else if (tp.alignment == 2) fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+    else fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+    fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    const Gdiplus::RectF layoutRect(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height));
+    Gdiplus::GraphicsPath path;
+    path.AddString(wText.c_str(), -1, useFf, style, pxSize, layoutRect, &fmt);
+
+    Gdiplus::RectF bounds;
+    path.GetBounds(&bounds);
+    if (bounds.Width > 0.5f && bounds.Height > 0.5f) {
+        if (tp.bgEnabled) {
+            const float pad = std::max(0.0f, tp.bgPadding * scale);
+            const float bx = bounds.X - pad;
+            const float by = bounds.Y - pad * 0.65f;
+            const float bw = bounds.Width + pad * 2.0f;
+            const float bh = bounds.Height + pad * 1.3f;
+            const float rad = std::min({ 10.0f * scale, bw * 0.25f, bh * 0.25f });
+            Gdiplus::GraphicsPath bgPath;
+            const float d = rad * 2.0f;
+            if (d > 1.0f) {
+                bgPath.AddArc(bx, by, d, d, 180.0f, 90.0f);
+                bgPath.AddArc(bx + bw - d, by, d, d, 270.0f, 90.0f);
+                bgPath.AddArc(bx + bw - d, by + bh - d, d, d, 0.0f, 90.0f);
+                bgPath.AddArc(bx, by + bh - d, d, d, 90.0f, 90.0f);
+                bgPath.CloseFigure();
+            } else {
+                bgPath.AddRectangle(Gdiplus::RectF(bx, by, bw, bh));
+            }
+            Gdiplus::SolidBrush bgBrush(ToGdipColor(tp.bgColor));
+            g.FillPath(&bgBrush, &bgPath);
+        }
+
+        if (tp.shadowEnabled) {
+            Gdiplus::Matrix m;
+            m.Translate(tp.shadowOffsetX * scale, tp.shadowOffsetY * scale);
+            Gdiplus::GraphicsPath shadowPath;
+            shadowPath.AddPath(&path, FALSE);
+            shadowPath.Transform(&m);
+            Gdiplus::SolidBrush shBrush(ToGdipColor(tp.shadowColor));
+            g.FillPath(&shBrush, &shadowPath);
+        }
+
+        if (tp.strokeEnabled && tp.strokeWidth > 0.1f) {
+            Gdiplus::Pen pen(ToGdipColor(tp.strokeColor), std::max(1.0f, tp.strokeWidth * scale * 2.0f));
+            pen.SetLineJoin(Gdiplus::LineJoinRound);
+            g.DrawPath(&pen, &path);
+        }
+
+        Gdiplus::SolidBrush fillBrush(ToGdipColor(tp.color));
+        g.FillPath(&fillBrush, &path);
+    }
+
+    return frame;
+}
 
 bool GpuCompositor::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -852,10 +1000,24 @@ ID3D11ShaderResourceView* GpuCompositor::CompositeSequenceFrame(
         if (idx < 0) continue;
         const Clip& c = tr.clips[idx];
         if (c.disabled) continue;
+
+        const TickTime localTick = c.SeqToLinearClipTime(seqTick);
+        if (c.IsTextClip()) {
+            const uint64_t hv = HashTextParams(c.text, outW, outH);
+            auto& entry = textCache_[c.id];
+            if (!entry.frame || entry.hash != hv) {
+                entry.frame = RasterizeTextClip(c.text, outW, outH);
+                entry.hash = hv;
+            }
+            if (entry.frame && entry.frame->width > 0 && entry.frame->height > 0) {
+                DrawLayerWithEffects(*entry.frame, c, localTick, frameDur, outW, outH);
+            }
+            continue;
+        }
+
         const MediaAsset* asset = project.FindAsset(c.assetId);
         if (!asset || !asset->hasVideo) continue;
 
-        const TickTime localTick = c.SeqToLinearClipTime(seqTick);
         const TickTime mediaTick = c.SeqToSourceMediaTime(seqTick);
         bool exactHit = true;
         auto frame = syncDecode

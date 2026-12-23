@@ -56,6 +56,7 @@ target_link_libraries(kinetik_media PUBLIC
     uuid
     mmdevapi
     avrt
+    gdiplus
 )
 
 function(kinetik_copy_ffmpeg_dlls target_name)
@@ -113,11 +114,16 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/src/main.cpp")
         gdi32
         shcore
         windowscodecs
+        d2d1
+        shlwapi
     )
     kinetik_copy_ffmpeg_dlls(Kinetik)
     add_custom_command(TARGET Kinetik POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/assets/kinetik_icon.png"
             "$<TARGET_FILE_DIR:Kinetik>/kinetik_icon.png"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_SOURCE_DIR}/assets/fonts"
+            "$<TARGET_FILE_DIR:Kinetik>/fonts"
     )
 endif()

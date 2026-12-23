@@ -107,6 +107,27 @@ json ClipToJson(const Clip& c) {
             { "top", ParamToJson(c.crop.top) },
             { "bottom", ParamToJson(c.crop.bottom) },
         }},
+        { "text", {
+            { "enabled", c.text.enabled },
+            { "text", c.text.text },
+            { "fontFamily", c.text.fontFamily },
+            { "fontSize", c.text.fontSize },
+            { "bold", c.text.bold },
+            { "italic", c.text.italic },
+            { "alignment", c.text.alignment },
+            { "color", { c.text.color[0], c.text.color[1], c.text.color[2], c.text.color[3] } },
+            { "strokeEnabled", c.text.strokeEnabled },
+            { "strokeWidth", c.text.strokeWidth },
+            { "strokeColor", { c.text.strokeColor[0], c.text.strokeColor[1], c.text.strokeColor[2], c.text.strokeColor[3] } },
+            { "shadowEnabled", c.text.shadowEnabled },
+            { "shadowOffsetX", c.text.shadowOffsetX },
+            { "shadowOffsetY", c.text.shadowOffsetY },
+            { "shadowColor", { c.text.shadowColor[0], c.text.shadowColor[1], c.text.shadowColor[2], c.text.shadowColor[3] } },
+            { "bgEnabled", c.text.bgEnabled },
+            { "bgPadding", c.text.bgPadding },
+            { "bgColor", { c.text.bgColor[0], c.text.bgColor[1], c.text.bgColor[2], c.text.bgColor[3] } },
+            { "lineSpacing", c.text.lineSpacing },
+        }},
         { "audio", {
             { "volDb", ParamToJson(c.audio.volumeDb) },
             { "clipGainDb", c.audio.clipGainDb },
@@ -180,6 +201,32 @@ Clip ClipFromJson(const json& j) {
         c.crop.right = ParamFromJson(cr.value("right", json::object()), 0.0);
         c.crop.top = ParamFromJson(cr.value("top", json::object()), 0.0);
         c.crop.bottom = ParamFromJson(cr.value("bottom", json::object()), 0.0);
+    }
+    if (j.contains("text") && j["text"].is_object()) {
+        const auto& tx = j["text"];
+        auto readCol = [](const json& obj, const char* key, float dst[4]) {
+            if (!obj.contains(key) || !obj[key].is_array() || obj[key].size() < 4) return;
+            for (size_t i = 0; i < 4; ++i) dst[i] = obj[key][i].get<float>();
+        };
+        c.text.enabled = tx.value("enabled", false);
+        c.text.text = tx.value("text", std::string("New Text"));
+        c.text.fontFamily = tx.value("fontFamily", std::string("Segoe UI"));
+        c.text.fontSize = tx.value("fontSize", 72.0f);
+        c.text.bold = tx.value("bold", true);
+        c.text.italic = tx.value("italic", false);
+        c.text.alignment = tx.value("alignment", 1);
+        readCol(tx, "color", c.text.color);
+        c.text.strokeEnabled = tx.value("strokeEnabled", false);
+        c.text.strokeWidth = tx.value("strokeWidth", 4.0f);
+        readCol(tx, "strokeColor", c.text.strokeColor);
+        c.text.shadowEnabled = tx.value("shadowEnabled", true);
+        c.text.shadowOffsetX = tx.value("shadowOffsetX", 3.0f);
+        c.text.shadowOffsetY = tx.value("shadowOffsetY", 3.0f);
+        readCol(tx, "shadowColor", c.text.shadowColor);
+        c.text.bgEnabled = tx.value("bgEnabled", false);
+        c.text.bgPadding = tx.value("bgPadding", 18.0f);
+        readCol(tx, "bgColor", c.text.bgColor);
+        c.text.lineSpacing = tx.value("lineSpacing", 1.15f);
     }
     if (j.contains("audio") && j["audio"].is_object()) {
         const auto& a = j["audio"];

@@ -3,6 +3,7 @@
 #include "core/keybindings.h"
 #include "core/keyframes.h"
 #include "core/model.h"
+#include "core/preferences.h"
 #include "core/project_io.h"
 #include "core/time.h"
 #include "media/audio_engine.h"
@@ -61,6 +62,14 @@ static void TestTimeMath() {
     EXPECT_TRUE(FrameToTicks(24, fps24) == kTicksPerSecond);
     EXPECT_TRUE(TicksToFrame(FrameToTicks(123, fps2997), fps2997) == 123);
     EXPECT_TRUE(FormatTimecode(FrameToTicks(3725, fps30), fps30) == "00:02:04:05");
+
+    // NTSC rates use drop-frame timecode: labels skip at each minute except every tenth.
+    const Rational fps5994{ 60000, 1001 };
+    EXPECT_TRUE(FormatTimecode(FrameToTicks(1799, fps2997), fps2997) == "00;00;59;29");
+    EXPECT_TRUE(FormatTimecode(FrameToTicks(1800, fps2997), fps2997) == "00;01;00;02");
+    EXPECT_TRUE(FormatTimecode(FrameToTicks(17982, fps2997), fps2997) == "00;10;00;00");
+    EXPECT_TRUE(FormatTimecode(FrameToTicks(3600, fps5994), fps5994) == "00;01;00;04");
+    EXPECT_TRUE(FormatTimecode(FrameToTicks(35964, fps5994), fps5994) == "00;10;00;00");
     EXPECT_NEAR(TicksToSeconds(SecondsToTicks(12.345)), 12.345, 1e-6);
     std::printf("[PASS] TestTimeMath\n");
 }
@@ -1457,6 +1466,113 @@ static void TestGpuZeroCopyNvencExportAndHevc() {
                 hevcEnc.c_str(), hevcFps, hevcZc ? "YES" : "NO");
 }
 
+static void TestMultiClipMoveAndLinkedSelection() {
+    Project p;
+    MediaAsset a;
+    a.id = p.AllocId();
+    a.name = "linked.mp4";
+    a.hasVideo = true;
+    a.hasAudio = true;
+    a.audioStreamCount = 1;
+    a.fps = { 30, 1 };
+    a.duration = SecondsToTicks(10.0);
+    p.assets.push_back(a);
+
+    const EntityId v1 = AppendAssetToTimeline(p, a.id, SecondsToTicks(1.0), 0, 0, 0, SecondsToTicks(2.0));
+    const EntityId v2 = AppendAssetToTimeline(p, a.id, SecondsToTicks(4.0), 0, 0, 0, SecondsToTicks(2.0));
+    EXPECT_TRUE(p.sequence.GetLinkedGroup(v1).size() == 2);
+    EXPECT_TRUE(p.sequence.GetLinkedGroup(v2).size() == 2);
+
+    // Move both linked clip groups forward by +3s and up +1 video track simultaneously.
+    EXPECT_TRUE(MoveClips(p, { v1, v2 }, SecondsToTicks(3.0), 1, 0, true));
+    EXPECT_TRUE(p.sequence.videoTracks[1].clips.size() == 2);
+    EXPECT_TRUE(p.sequence.videoTracks[0].clips.empty());
+    EXPECT_TRUE(std::llabs(p.sequence.FindClipById(v1)->timelineStart - SecondsToTicks(4.0)) < 100);
+    EXPECT_TRUE(std::llabs(p.sequence.FindClipById(v2)->timelineStart - SecondsToTicks(7.0)) < 100);
+    for (EntityId id : p.sequence.GetLinkedGroup(v1)) {
+        EXPECT_TRUE(std::llabs(p.sequence.FindClipById(id)->timelineStart - SecondsToTicks(4.0)) < 100);
+    }
+
+    // Clamp at 0s (trying to move -10s shifts by -4s, preserving relative 3s gap!)
+    EXPECT_TRUE(MoveClips(p, { v1, v2 }, -SecondsToTicks(10.0), 0, 0, true));
+    EXPECT_TRUE(p.sequence.FindClipById(v1)->timelineStart == 0);
+    EXPECT_TRUE(std::llabs(p.sequence.FindClipById(v2)->timelineStart - SecondsToTicks(3.0)) < 100);
+
+    std::printf("[PASS] TestMultiClipMoveAndLinkedSelection\n");
+}
+
+static void TestTextClipCreationAndGpuComposite() {
+    Project p;
+    p.sequence.width = 640;
+    p.sequence.height = 360;
+    p.sequence.fps = { 30, 1 };
+    const EntityId tid = AddTextClip(p, 0, "KINETIK", -1, SecondsToTicks(5.0));
+    Clip* tc = p.sequence.FindClipById(tid);
+    EXPECT_TRUE(tc != nullptr && tc->IsTextClip());
+    tc->text.fontSize = 96.0f;
+    tc->text.color[0] = 1.0f; tc->text.color[1] = 1.0f; tc->text.color[2] = 1.0f; tc->text.color[3] = 1.0f;
+    tc->text.bgEnabled = true;
+    tc->text.bgColor[0] = 0.0f; tc->text.bgColor[1] = 0.3f; tc->text.bgColor[2] = 0.9f; tc->text.bgColor[3] = 1.0f;
+
+    // Save/load roundtrip preserves TextParams
+    const std::string tmpProj = (std::filesystem::temp_directory_path() / "kinetik_test_text.kproj").string();
+    std::string err;
+    EXPECT_TRUE(SaveProject(p, tmpProj, &err));
+    Project loaded;
+    EXPECT_TRUE(LoadProject(tmpProj, &loaded, &err));
+    std::filesystem::remove(tmpProj);
+    const Clip* ltc = loaded.sequence.FindClipById(tid);
+    EXPECT_TRUE(ltc != nullptr && ltc->IsTextClip() && ltc->text.text == "KINETIK" && ltc->text.bgEnabled);
+
+    // GPU rasterize & composite onto black sequence produces visible bright + blue pixels
+    GpuCompositor comp;
+    EXPECT_TRUE(comp.Initialize(nullptr, 640, 360));
+    auto frame = comp.RasterizeTextClip(tc->text, 640, 360);
+    EXPECT_TRUE(frame && frame->width == 640 && frame->height == 360);
+    size_t nonZero = 0;
+    for (size_t i = 3; i < frame->bgra.size(); i += 4) {
+        if (frame->bgra[i] > 10) ++nonZero;
+    }
+    EXPECT_TRUE(nonZero > 500);
+
+    VideoDecoderPool pool(8);
+    pool.AttachD3D11Device(comp.Device(), comp.Context());
+    EXPECT_TRUE(comp.CompositeSequenceFrame(p, SecondsToTicks(1.0), 1, pool, true) != nullptr);
+    std::vector<uint8_t> outBgra;
+    EXPECT_TRUE(comp.ReadbackCurrentTarget(outBgra));
+    size_t brightPx = 0;
+    for (size_t i = 0; i < outBgra.size(); i += 4) {
+        if (outBgra[i] > 80 || outBgra[i + 1] > 80 || outBgra[i + 2] > 80) ++brightPx;
+    }
+    EXPECT_TRUE(brightPx > 500);
+    std::printf("[PASS] TestTextClipCreationAndGpuComposite (alphaPx=%zu, brightPx=%zu)\n", nonZero, brightPx);
+}
+
+static void TestPreferencesPersistence() {
+    Preferences p;
+    p.defaultStillDurationSec = 7.5f;
+    p.accentPreset = 2;
+    p.clipCornerRadius = 6.0f;
+    p.scrollbarSize = 15.0f;
+    p.autoSaveIntervalMin = 12;
+    p.showTooltips = false;
+
+    const std::string tmpPath = (std::filesystem::temp_directory_path() / "kinetik_test_prefs.json").string();
+    EXPECT_TRUE(SavePreferencesToFile(tmpPath, p));
+
+    Preferences loaded;
+    EXPECT_TRUE(LoadPreferencesFromFile(tmpPath, loaded));
+    std::filesystem::remove(tmpPath);
+
+    EXPECT_TRUE(std::fabs(loaded.defaultStillDurationSec - 7.5f) < 1e-3f);
+    EXPECT_TRUE(loaded.accentPreset == 2);
+    EXPECT_TRUE(std::fabs(loaded.clipCornerRadius - 6.0f) < 1e-3f);
+    EXPECT_TRUE(std::fabs(loaded.scrollbarSize - 15.0f) < 1e-3f);
+    EXPECT_TRUE(loaded.autoSaveIntervalMin == 12);
+    EXPECT_TRUE(!loaded.showTooltips);
+    std::printf("[PASS] TestPreferencesPersistence\n");
+}
+
 int main() {
     TestTimeMath();
     TestKeyframesAndGraphFreeze();
@@ -1478,6 +1594,9 @@ int main() {
     TestOverlappingClipsLookupAndAudioMix();
     TestMultiTrackAudioImportPlaybackAndLinking();
     TestGpuZeroCopyNvencExportAndHevc();
+    TestMultiClipMoveAndLinkedSelection();
+    TestTextClipCreationAndGpuComposite();
+    TestPreferencesPersistence();
 
     if (g_failures == 0) {
         std::printf("ALL Kinetik tests passed.\n");

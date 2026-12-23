@@ -65,6 +65,8 @@ void ResetProjectState(kinetik::ui::AppState& app, kinetik::Project&& nextProj, 
     app.CancelPendingMediaLoads();
     app.project = std::move(nextProj);
     app.history.Clear();
+    app.savedUndoDepth = 0;
+    app.timelineClosed = false;
     app.decoderPool.Clear();
     if (g_comp) g_comp->InvalidateSourceCache();
     app.thumbSrvs.clear();
@@ -99,7 +101,7 @@ void ImportMediaPaths(kinetik::ui::AppState& app, const std::vector<std::string>
                 }
                 if (!app.project.assets.empty()) app.sourceAssetId = app.project.assets.front().id;
                 if (!app.project.sequence.videoTracks.empty() && !app.project.sequence.videoTracks[0].clips.empty()) {
-                    app.SelectSingleClip(app.project.sequence.videoTracks[0].clips[0].id);
+                    app.SelectClipsWithLink(app.project.sequence.videoTracks[0].clips[0].id);
                     // Auto-expand animated Scale graph on load.
                     if (app.project.sequence.videoTracks[0].clips[0].transform.scaleX.animated) {
                         app.expandedGraphParam = "scaleX";
@@ -211,8 +213,7 @@ bool ProjectHasAnyClips(const kinetik::Project& proj) {
 void DrawEventsView(kinetik::ui::AppState& state) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
     static bool s_eventsVisible = true;
-    const std::string evTitle = std::string("  Events") + (s_eventsVisible ? "      " : "  ") + "###Events";
-    s_eventsVisible = ImGui::Begin(evTitle.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
+    s_eventsVisible = ImGui::Begin("Events###Events", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
     if (!s_eventsVisible) {
         ImGui::End();
         ImGui::PopStyleVar();
@@ -267,34 +268,57 @@ void BuildDefaultDockLayout(ImGuiID dockId, ImVec2 dockSize) {
     ImGui::DockBuilderAddNode(dockId, ImGuiDockNodeFlags_DockSpace | ImGuiDockNodeFlags_NoWindowMenuButton);
     ImGui::DockBuilderSetNodeSize(dockId, dockSize);
 
-    // Top 63% / Bottom 37%
+    using kinetik::ui::Px;
+    // Fixed-width rails stay the same size on any window; the rest splits proportionally.
     ImGuiID topId = 0, bottomId = 0;
-    ImGui::DockBuilderSplitNode(dockId, ImGuiDir_Down, 0.37f, &bottomId, &topId);
+    ImGui::DockBuilderSplitNode(dockId, ImGuiDir_Down, 0.4000f, &bottomId, &topId);
 
-    // Top row: Left 26% (Project | Effects | Effect Controls | Events) | Center 54% (Program) | Right 20% (Source)
+    // Top row: Effects | Effect Controls | Events | Project (26%) - Program - Source (25.5%)
     ImGuiID leftTopId = 0, topMidRightId = 0;
-    ImGui::DockBuilderSplitNode(topId, ImGuiDir_Left, 0.26f, &leftTopId, &topMidRightId);
-
+    ImGui::DockBuilderSplitNode(topId, ImGuiDir_Left, 0.2621f, &leftTopId, &topMidRightId);
     ImGuiID rightTopId = 0, progId = 0;
-    ImGui::DockBuilderSplitNode(topMidRightId, ImGuiDir_Right, 0.27f, &rightTopId, &progId);
+    ImGui::DockBuilderSplitNode(topMidRightId, ImGuiDir_Right, 0.3473f, &rightTopId, &progId);
 
-    // Bottom row full-width: Tools (32px left) | Timeline (center) | Audio Meters (44px right)
+    // Bottom row: Tools rail | Timeline | Audio Meters
     ImGuiID toolsId = 0, tlMetersId = 0;
-    ImGui::DockBuilderSplitNode(bottomId, ImGuiDir_Left, 0.017f, &toolsId, &tlMetersId);
-
+    ImGui::DockBuilderSplitNode(bottomId, ImGuiDir_Left, Px(49.0f) / dockSize.x, &toolsId, &tlMetersId);
     ImGuiID metersId = 0, timelineId = 0;
-    ImGui::DockBuilderSplitNode(tlMetersId, ImGuiDir_Right, 0.030f, &metersId, &timelineId);
+    ImGui::DockBuilderSplitNode(tlMetersId, ImGuiDir_Right, Px(153.0f) / (dockSize.x - Px(53.0f)), &metersId, &timelineId);
 
-    ImGui::DockBuilderDockWindow("###Project", leftTopId);
     ImGui::DockBuilderDockWindow("###Effects", leftTopId);
-    ImGui::DockBuilderDockWindow("###EffectControls", leftTopId);
+    ImGui::DockBuilderDockWindow("###Inspector", leftTopId);
     ImGui::DockBuilderDockWindow("###Events", leftTopId);
+    ImGui::DockBuilderDockWindow("###Project", leftTopId);
     ImGui::DockBuilderDockWindow("###Program", progId);
     ImGui::DockBuilderDockWindow("###Source", rightTopId);
     ImGui::DockBuilderDockWindow("Tools", toolsId);
     ImGui::DockBuilderDockWindow("###Timeline", timelineId);
     ImGui::DockBuilderDockWindow("Audio Meters", metersId);
     ImGui::DockBuilderFinish(dockId);
+}
+
+// Resizing the window scales every panel proportionally. Dear ImGui would otherwise take the whole change
+// out of the central (Program) node. The Tools and Audio Meters rails keep their width.
+void RescaleDockLayout(ImGuiID dockId, ImVec2 oldSize, ImVec2 newSize) {
+    ImGuiDockNode* root = ImGui::DockBuilderGetNode(dockId);
+    if (!root || !root->IsSplitNode() || oldSize.x < 1.0f || oldSize.y < 1.0f) return;
+    const ImVec2 k(newSize.x / oldSize.x, newSize.y / oldSize.y);
+    auto scale = [&](auto&& self, ImGuiDockNode* n) -> void {
+        if (!n) return;
+        n->SizeRef = ImVec2(n->Size.x * k.x, n->Size.y * k.y);
+        self(self, n->ChildNodes[0]);
+        self(self, n->ChildNodes[1]);
+    };
+    scale(scale, root);
+    for (const char* name : { "Tools", "Audio Meters" }) {
+        const ImGuiWindow* w = ImGui::FindWindowByName(name);
+        ImGuiDockNode* n = w ? w->DockNode : nullptr;
+        if (!n || !n->ParentNode || n->ParentNode->SplitAxis != ImGuiAxis_X || ImGui::DockNodeGetRootNode(n) != root) continue;
+        ImGuiDockNode* parent = n->ParentNode;
+        ImGuiDockNode* sibling = parent->ChildNodes[parent->ChildNodes[0] == n ? 1 : 0];
+        n->SizeRef.x = n->Size.x;
+        sibling->SizeRef.x = std::max(1.0f, parent->SizeRef.x - n->Size.x - ImGui::GetStyle().DockingSeparatorSize);
+    }
 }
 
 void HandleShortcuts(kinetik::ui::AppState& app) {
@@ -322,6 +346,19 @@ void HandleShortcuts(kinetik::ui::AppState& app) {
     if (IsShortcutActionPressed(sm, ShortcutAction::KeyboardShortcuts)) {
         app.showKeyboardShortcutsModal = true;
         return;
+    }
+    if (IsShortcutActionPressed(sm, ShortcutAction::Preferences)) {
+        app.showPreferencesModal = true;
+        return;
+    }
+    if (IsShortcutActionPressed(sm, ShortcutAction::NewTextLayer)) {
+        app.history.PushSnapshot(app.project);
+        const kinetik::EntityId tid = kinetik::AddTextClip(
+            app.project, app.playhead, "New Text", -1,
+            kinetik::SecondsToTicks(app.prefs.defaultStillDurationSec));
+        app.sequenceActive = true;
+        app.SelectSingleClip(tid);
+        app.SetToast("Added Text Layer");
     }
     if (IsShortcutActionPressed(sm, ShortcutAction::Redo)) {
         if (app.history.Redo(app.project)) { app.MarkAudioDirty(); app.SetToast("Redo"); }
@@ -426,6 +463,7 @@ void HandleShortcuts(kinetik::ui::AppState& app) {
     if (IsShortcutActionPressed(sm, ShortcutAction::ToolRazor)) { app.tool = kinetik::ui::ToolMode::Razor; app.SetToast("Razor Tool"); }
     if (IsShortcutActionPressed(sm, ShortcutAction::ToolSlip)) { app.tool = kinetik::ui::ToolMode::Slip; app.SetToast("Slip Tool"); }
     if (IsShortcutActionPressed(sm, ShortcutAction::ToolHand)) { app.tool = kinetik::ui::ToolMode::Hand; app.SetToast("Hand Tool"); }
+    if (IsShortcutActionPressed(sm, ShortcutAction::ToolType)) { app.tool = kinetik::ui::ToolMode::Type; app.SetToast("Type Tool"); }
     if (IsShortcutActionPressed(sm, ShortcutAction::ToolZoom)) { app.tool = kinetik::ui::ToolMode::Zoom; app.SetToast("Zoom Tool"); }
 
     // J/K/L Shuttle with 1x/2x/4x/8x + K+J/K+L slow-mo and audio scrub
@@ -507,80 +545,101 @@ void HandleShortcuts(kinetik::ui::AppState& app) {
     }
 }
 
-// Custom dock tab bar overlay: seamless #1D1D1D strip, dimmed inactive tabs,
-// bright active tab, tab menu icon on active tab, and crisp #CCCCCC underline under active tab.
+// Custom dock tab strip: flat #1B1B1B, grey inactive tabs, panel menu icon beside the active tab, an
+// underline only where a group holds several tabs, and the blue focus ring around the active panel.
 void RenderDockTabBars(kinetik::ui::AppState& app) {
+    using namespace kinetik::ui;
     ImGuiContext& g = *GImGui;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const float fontSz = ImGui::GetFontSize();
 
     for (int i = 0; i < g.DockContext.Nodes.Data.Size; ++i) {
         ImGuiDockNode* node = static_cast<ImGuiDockNode*>(g.DockContext.Nodes.Data[i].val_p);
-        if (!node || !node->IsVisible || !node->HostWindow || !node->TabBar) continue;
-        if (node->IsHiddenTabBar() || node->IsNoTabBar()) continue;
+        if (!node || !node->IsVisible || !node->HostWindow || node->IsSplitNode()) continue;
 
-        ImGuiTabBar* tb = node->TabBar;
         ImDrawList* dl = node->HostWindow->DrawList;
-        const ImRect br = tb->BarRect;
-        if (br.GetWidth() <= 1.0f || br.GetHeight() <= 1.0f) continue;
+        const bool hasTabs = node->TabBar && !node->IsHiddenTabBar() && !node->IsNoTabBar();
+        if (hasTabs && node->TabBar->BarRect.GetWidth() > 1.0f) {
+            ImGuiTabBar* tb = node->TabBar;
+            const float x0 = node->Pos.x, x1 = node->Pos.x + node->Size.x;
+            const float y0 = node->Pos.y, y1 = tb->BarRect.Max.y;
+            const float cy = y0 + Px(12.0f);
+            const bool stripHovered = g.HoveredWindow == node->HostWindow && g.OpenPopupStack.Size == 0;
 
-        dl->PushClipRect(br.Min, ImVec2(br.Max.x, br.Max.y + 2.0f), true);
-        dl->AddRectFilled(br.Min, ImVec2(br.Max.x, br.Max.y + 1.0f), kinetik::ui::kColBgPanel);
+            dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1 + 1.0f), false);
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1 + 1.0f), kColBgPanel);
 
-        for (int t = 0; t < tb->Tabs.Size; ++t) {
-            ImGuiTabItem& tab = tb->Tabs[t];
-            if (tab.Flags & ImGuiTabItemFlags_Invisible) continue;
+            for (int t = 0; t < tb->Tabs.Size; ++t) {
+                ImGuiTabItem& tab = tb->Tabs[t];
+                if (tab.Flags & ImGuiTabItemFlags_Invisible) continue;
+                const char* rawName = tab.Window ? tab.Window->Name : ImGui::TabBarGetTabName(tb, &tab);
+                if (!rawName) continue;
+                const std::string title(rawName, ImGui::FindRenderedTextEnd(rawName));
+                const bool isSel = (tab.ID == tb->SelectedTabId);
+                const bool isHov = (g.HoveredId == tab.ID);
+                const bool isTimeline = std::strstr(rawName, "###Timeline") != nullptr;
+                const float tabX0 = tb->BarRect.Min.x + tab.Offset - (tb->ScrollingAnim);
+                float textX = std::round(tabX0 + Px(12.0f) - (tb->BarRect.Min.x - x0));
 
-            const char* rawName = tab.Window ? tab.Window->Name : ImGui::TabBarGetTabName(tb, &tab);
-            if (!rawName) continue;
-            const char* endPtr = ImGui::FindRenderedTextEnd(rawName);
-            std::string displayTitle(rawName, static_cast<size_t>(endPtr - rawName));
-            while (!displayTitle.empty() && displayTitle.front() == ' ') displayTitle.erase(displayTitle.begin());
-            while (!displayTitle.empty() && displayTitle.back() == ' ') displayTitle.pop_back();
-
-            const bool isSel = (tab.ID == tb->SelectedTabId);
-            const bool isHov = (g.HoveredId == tab.ID);
-            const float tabX0 = br.Min.x + tab.Offset;
-            const float tabX1 = tabX0 + tab.Width;
-            const float textX = std::floor(tabX0 + 10.0f);
-            const float textY = std::floor((br.Min.y + br.Max.y - fontSz) * 0.5f) - 1.0f;
-            const ImU32 textCol = isSel ? IM_COL32(232, 232, 232, 255)
-                                        : (isHov ? IM_COL32(216, 216, 216, 255) : IM_COL32(160, 160, 160, 255));
-
-            const float clipRight = tabX1 - (isSel ? 22.0f : 4.0f);
-            dl->PushClipRect(ImVec2(tabX0 + 4.0f, br.Min.y), ImVec2(std::max(tabX0 + 5.0f, clipRight), br.Max.y), true);
-            dl->AddText(ImVec2(textX, textY), textCol, displayTitle.c_str());
-            dl->PopClipRect();
-
-            if (isSel) {
-                const ImVec2 tsz = ImGui::CalcTextSize(displayTitle.c_str());
-                const float maxTextW = std::max(0.0f, tabX1 - textX - 24.0f);
-                const float visTextW = std::min(tsz.x, maxTextW);
-                const float menuCx = std::min(tabX1 - 11.0f, textX + visTextW + 14.0f);
-                const float menuCy = (br.Min.y + br.Max.y) * 0.5f - 1.0f;
-                const bool menuHov = (mouse.x >= menuCx - 9.0f && mouse.x <= menuCx + 9.0f &&
-                                      mouse.y >= br.Min.y && mouse.y <= br.Max.y);
-                const ImU32 menuCol = menuHov ? IM_COL32(245, 245, 245, 255) : IM_COL32(184, 184, 184, 255);
-                if (!kinetik::ui::DrawUiIcon(dl, app.assets, kinetik::ui::UiIcon::TabMenu,
-                                                   ImVec2(menuCx, menuCy), 12.5f, menuCol)) {
-                    for (int l = -1; l <= 1; ++l) {
-                        const float ly = menuCy + l * 3.0f;
-                        dl->AddLine(ImVec2(menuCx - 4.5f, ly), ImVec2(menuCx + 4.5f, ly), menuCol, 1.3f);
+                if (isTimeline && title != "Timeline: (no sequences)") {
+                    const ImVec2 cc(x0 + Px(13.5f), cy);
+                    const bool closeHov = stripHovered && std::fabs(mouse.x - cc.x) <= Px(8.0f) && mouse.y >= y0 && mouse.y <= y1;
+                    DrawUiIcon(dl, app.assets, UiIcon::Close, cc, Px(9.0f), closeHov ? kColTextBright : kColIcon);
+                    if (closeHov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        app.timelineClosed = true;
+                        app.SetToast("Closed sequence. Double-click it in Project to reopen", 2.4);
                     }
+                    const ImVec2 sw(x0 + Px(26.0f), cy - Px(6.0f));
+                    dl->AddRectFilled(sw, ImVec2(sw.x + Px(10.0f), sw.y + Px(10.0f)), kColSwatchGreen);
+                    textX = x0 + Px(46.0f);
                 }
+
+                const ImU32 textCol = isSel ? kColText : (isHov ? kColText : kColTextDim);
+                const ImVec2 tsz = DrawTextAt(dl, nullptr, kFontSmall, textX, cy, textCol, title.c_str());
+                if (!isSel) continue;
+
+                const float menuCx = textX + tsz.x + Px(15.0f);
+                const bool menuHov = stripHovered && std::fabs(mouse.x - menuCx) <= Px(9.0f) && mouse.y >= y0 && mouse.y <= y1;
+                DrawUiIcon(dl, app.assets, UiIcon::TabMenu, ImVec2(menuCx, cy), Px(11.0f), menuHov ? kColTextBright : kColIcon);
                 if (menuHov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                    if (tab.Window && std::strstr(tab.Window->Name, "###Project")) {
-                        app.openProjectPanelMenu = true;
-                    }
+                    if (std::strstr(rawName, "###Project")) app.openProjectPanelMenu = true;
+                    else if (isTimeline) app.openTimelinePanelMenu = true;
+                    else if (std::strstr(rawName, "###Program")) app.openProgramPanelMenu = true;
                 }
+                if (tb->Tabs.Size > 1) {
+                    const float uy = y1 - Px(2.0f);
+                    dl->AddRectFilled(ImVec2(textX - 1.0f, uy), ImVec2(menuCx + Px(5.0f), uy + Px(2.0f)), IM_COL32(100, 100, 100, 255));
+                }
+            }
+            dl->PopClipRect();
+        }
 
-                const float ulX0 = textX - 2.0f;
-                const float ulX1 = std::min(tabX1 - 2.0f, menuCx + 8.0f);
-                const float ulY = br.Max.y - 1.5f;
-                dl->AddLine(ImVec2(ulX0, ulY), ImVec2(ulX1, ulY), IM_COL32(204, 204, 204, 255), 1.5f);
+        // Focus ring: the tab strip belongs to the host window, the body to the docked window.
+        ImGuiWindow* body = node->VisibleWindow;
+        if (body && g.NavWindow && g.NavWindow->RootWindow == body) {
+            const ImVec2 r0(node->Pos.x, node->Pos.y);
+            const ImVec2 r1(node->Pos.x + node->Size.x, node->Pos.y + node->Size.y);
+            for (ImDrawList* fdl : { dl, body->DrawList }) {
+                fdl->PushClipRect(r0, r1, false);
+                fdl->AddRect(ImVec2(r0.x, r0.y), ImVec2(r1.x, r1.y), kColFocusRing);
+                fdl->PopClipRect();
             }
         }
-        dl->PopClipRect();
+    }
+}
+
+void ToggleFullscreen(HWND hwnd) {
+    static WINDOWPLACEMENT s_prev{ sizeof(WINDOWPLACEMENT) };
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (style & WS_OVERLAPPEDWINDOW) {
+        MONITORINFO mi{ sizeof(mi) };
+        if (!GetWindowPlacement(hwnd, &s_prev) || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(hwnd, &s_prev);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
 }
 
@@ -647,6 +706,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     BOOL darkMode = TRUE;
     DwmSetWindowAttribute(hwnd, 20, &darkMode, sizeof(darkMode));
+    const COLORREF captionCol = RGB(0, 0, 0), captionText = RGB(255, 255, 255);
+    DwmSetWindowAttribute(hwnd, 35, &captionCol, sizeof(captionCol));   // DWMWA_CAPTION_COLOR (Windows 11)
+    DwmSetWindowAttribute(hwnd, 36, &captionText, sizeof(captionText)); // DWMWA_TEXT_COLOR
     DragAcceptFiles(hwnd, TRUE);
 
     kinetik::GpuCompositor compositor;
@@ -661,9 +723,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     {
         wchar_t exeBuf[MAX_PATH]{};
         GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
-        const std::filesystem::path scPath = std::filesystem::path(exeBuf).parent_path() / "kinetik_shortcuts.json";
-        app.shortcutsFilePath = scPath.string();
+        const std::filesystem::path exeDir = std::filesystem::path(exeBuf).parent_path();
+        app.shortcutsFilePath = (exeDir / "kinetik_shortcuts.json").string();
         app.shortcuts.LoadFromFile(app.shortcutsFilePath);
+        app.prefsFilePath = (exeDir / "kinetik_preferences.json").string();
+        kinetik::LoadPreferencesFromFile(app.prefsFilePath, app.prefs);
+        app.ApplyPreferences();
     }
     app.decoderPool.AttachD3D11Device(compositor.Device(), compositor.Context());
     app.assets.Initialize(compositor.Device());
@@ -686,7 +751,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     const UINT dpi = GetDpiForWindow(hwnd);
     const float dpiScale = static_cast<float>(dpi) / 96.0f;
-    const float fontPx = std::round(15.5f * dpiScale);
+    kinetik::ui::g_uiScale = dpiScale;
+    const float fontPx = kinetik::ui::FontPx(kinetik::ui::kFontUi);
     static ImVector<ImWchar> s_glyphRanges;
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
@@ -719,7 +785,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     if (!app.assets.FontBoldPath().empty()) {
         app.boldFont = io.Fonts->AddFontFromFileTTF(app.assets.FontBoldPath().c_str(), fontPx, &fcfg, s_glyphRanges.Data);
     }
-    kinetik::ui::ApplyKinetikTheme(dpiScale);
+    if (!app.assets.MenuFontPath().empty()) {
+        app.menuFont = io.Fonts->AddFontFromFileTTF(app.assets.MenuFontPath().c_str(), kinetik::ui::FontPx(kinetik::ui::kFontMenu), &fcfg, s_glyphRanges.Data);
+    }
+    kinetik::ui::ApplyKinetikTheme(dpiScale, app.prefs.scrollbarSize, app.prefs.accentPreset);
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(compositor.Device(), compositor.Context());
@@ -767,6 +836,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         if (app.toastTimer > 0.0) app.toastTimer = std::max(0.0, app.toastTimer - dtSec);
         if (app.voBannerTimer > 0.0) app.voBannerTimer = std::max(0.0, app.voBannerTimer - dtSec);
         if (app.droppedFrameFlashTimer > 0.0) app.droppedFrameFlashTimer = std::max(0.0, app.droppedFrameFlashTimer - dtSec);
+
+        if (app.prefs.autoSaveEnabled && !app.project.filePath.empty()) {
+            app.autoSaveAccumSec += dtSec;
+            const double intervalSec = std::max(60.0, static_cast<double>(app.prefs.autoSaveIntervalMin) * 60.0);
+            if (app.autoSaveAccumSec >= intervalSec) {
+                app.autoSaveAccumSec = 0.0;
+                const std::filesystem::path projPath(app.project.filePath);
+                const std::filesystem::path autoDir = projPath.parent_path() / "Auto-Save";
+                std::error_code ec;
+                std::filesystem::create_directories(autoDir, ec);
+                std::time_t t = std::time(nullptr);
+                std::tm ltm{};
+                localtime_s(&ltm, &t);
+                char tsBuf[32];
+                std::snprintf(tsBuf, sizeof(tsBuf), "_%04d%02d%02d_%02d%02d",
+                              ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday, ltm.tm_hour, ltm.tm_min);
+                const std::filesystem::path outPath = autoDir / (projPath.stem().string() + tsBuf + ".kproj");
+                std::string err;
+                if (kinetik::SaveProject(app.project, outPath.string(), &err)) {
+                    app.SetToast("Auto-saved project", 1.8);
+                }
+            }
+        }
 
         app.PublishAudioSnapshotIfDirty();
         if (app.playing) {
@@ -818,6 +910,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             app.requestSave = false;
             std::string err;
             if (!app.project.filePath.empty() && kinetik::SaveProject(app.project, app.project.filePath, &err)) {
+                app.savedUndoDepth = app.history.undoStack.size();
                 app.SetToast("Saved " + app.project.name);
             } else {
                 app.SetToast("Save failed: " + err);
@@ -848,6 +941,38 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         float menuH = 0.0f;
 
+        if (app.requestToggleFullscreen) {
+            app.requestToggleFullscreen = false;
+            ToggleFullscreen(hwnd);
+        }
+        {
+            // Native title bar: "Kinetik - <project path> *"
+            static std::string s_title;
+            const std::string title = "Kinetik - " + (app.project.filePath.empty() ? app.project.name : app.project.filePath) +
+                                      (app.HasUnsavedChanges() ? " *" : "");
+            if (title != s_title) {
+                s_title = title;
+                const int n = MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, nullptr, 0);
+                std::wstring w(static_cast<size_t>(std::max(1, n)), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, w.data(), n);
+                SetWindowTextW(hwnd, w.c_str());
+            }
+        }
+
+        // Menus use the native Windows menu face, with the access key underlined.
+        if (app.menuFont) ImGui::PushFont(app.menuFont);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kinetik::ui::Px(6.0f), kinetik::ui::Px(1.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kinetik::ui::Px(7.0f), kinetik::ui::Px(4.0f)));
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
+        auto topMenu = [](const char* label) {
+            const bool open = ImGui::BeginMenu(label);
+            const ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+            const char first[2] = { label[0], 0 };
+            const float tx = std::round((r0.x + r1.x - ImGui::CalcTextSize(label).x) * 0.5f);
+            const float uy = std::round((r0.y + r1.y + ImGui::GetFontSize()) * 0.5f) - 2.0f;
+            if (!open) ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(tx, uy), ImVec2(tx + ImGui::CalcTextSize(first).x, uy + 1.0f), IM_COL32(255, 255, 255, 220));
+            return open;
+        };
         if (ImGui::BeginMainMenuBar()) {
             auto sc = [&](kinetik::ShortcutAction a) -> const char* {
                 static std::string s_buf[8];
@@ -858,7 +983,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 return r;
             };
             menuH = ImGui::GetWindowSize().y;
-            if (ImGui::BeginMenu("File")) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() - kinetik::ui::Px(4.5f));
+            if (topMenu("File")) {
                 if (ImGui::MenuItem("New Project")) app.requestNewProject = true;
                 if (ImGui::MenuItem("Open Project...", sc(kinetik::ShortcutAction::OpenProject))) app.requestOpen = true;
                 if (ImGui::MenuItem("Save", sc(kinetik::ShortcutAction::SaveProject))) { if (app.project.filePath.empty()) app.requestSaveAs = true; else app.requestSave = true; }
@@ -870,7 +996,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 if (ImGui::MenuItem("Exit")) running = false;
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Edit")) {
+            if (topMenu("Edit")) {
                 if (ImGui::MenuItem("Undo", sc(kinetik::ShortcutAction::Undo), false, app.history.CanUndo())) { if (app.history.Undo(app.project)) app.MarkAudioDirty(); }
                 if (ImGui::MenuItem("Redo", sc(kinetik::ShortcutAction::Redo), false, app.history.CanRedo())) { if (app.history.Redo(app.project)) app.MarkAudioDirty(); }
                 ImGui::Separator();
@@ -897,9 +1023,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 if (ImGui::MenuItem("Keyboard Shortcuts...", sc(kinetik::ShortcutAction::KeyboardShortcuts))) {
                     app.showKeyboardShortcutsModal = true;
                 }
+                if (ImGui::MenuItem("Preferences...", sc(kinetik::ShortcutAction::Preferences))) {
+                    app.showPreferencesModal = true;
+                }
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Clip")) {
+            if (topMenu("Clip")) {
                 const bool hasClip = (app.primarySelectedClipId != 0);
                 if (ImGui::MenuItem("Speed/Duration...", sc(kinetik::ShortcutAction::SpeedDuration), false, hasClip)) kinetik::ui::OpenSpeedDurationModal(app, app.primarySelectedClipId);
                 if (ImGui::MenuItem("Audio Gain...", sc(kinetik::ShortcutAction::AudioGain), false, hasClip)) kinetik::ui::OpenAudioGainModal(app, app.primarySelectedClipId);
@@ -915,7 +1044,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 }
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Sequence")) {
+            if (topMenu("Sequence")) {
                 if (ImGui::MenuItem("Sequence Settings...")) app.showSequenceSettingsModal = true;
                 ImGui::Separator();
                 if (ImGui::MenuItem("Add Edit at Playhead", sc(kinetik::ShortcutAction::AddEdit))) {
@@ -931,117 +1060,120 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 }
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Markers")) {
+            if (topMenu("Markers")) {
                 if (ImGui::MenuItem("Add Marker", sc(kinetik::ShortcutAction::AddMarker))) { app.history.PushSnapshot(app.project); kinetik::AddOrToggleMarker(app.project, app.playhead); }
                 if (ImGui::MenuItem("Clear All Markers")) { app.history.PushSnapshot(app.project); app.project.sequence.markers.clear(); }
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Graphics and Titles")) {
-                ImGui::MenuItem("New Text Layer (Coming Soon)", nullptr, false, false);
+            if (topMenu("Graphics and Titles")) {
+                if (ImGui::MenuItem("New Text Layer", sc(kinetik::ShortcutAction::NewTextLayer))) {
+                    app.history.PushSnapshot(app.project);
+                    const kinetik::EntityId tid = kinetik::AddTextClip(
+                        app.project, app.playhead, "New Text", -1,
+                        kinetik::SecondsToTicks(app.prefs.defaultStillDurationSec));
+                    app.sequenceActive = true;
+                    app.SelectSingleClip(tid);
+                    app.SetToast("Added Text Layer");
+                }
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("View")) {
+            if (topMenu("View")) {
                 ImGui::MenuItem("Motion Direct Manipulation", nullptr, &app.showMotionOverlay);
                 ImGui::MenuItem("Show Clip Keyframes", nullptr, &app.showClipKeyframes);
                 ImGui::MenuItem("Audio Scrubbing", nullptr, &app.audioScrubbing);
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Window")) {
+            if (topMenu("Window")) {
                 if (ImGui::MenuItem("Reset Editing Workspace")) app.requestDockReset = true;
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Help")) {
+            if (topMenu("Help")) {
                 ImGui::MenuItem("Kinetik v1.1", nullptr, false, false);
                 ImGui::EndMenu();
             }
             ImGui::EndMainMenuBar();
         }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+        if (app.menuFont) ImGui::PopFont();
 
-        // Import | Edit v | Color | Export Mode Header Bar (#1D1D1D, 34px)
-        const float modeBarH = 34.0f * dpiScale;
+        // ---------- Home | Import | Edit v | Color | Export header bar ----------
+        const float modeBarH = kinetik::ui::Px(34.0f);
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x, vp->Pos.y + menuH));
         ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, modeBarH));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 5.0f));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.114f, 0.114f, 0.114f, 1.0f)); // #1D1D1D
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, kinetik::ui::kColBgModeBar);
         ImGui::Begin("##ModeBar", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBringToFrontOnFocus);
+        {
+            using namespace kinetik::ui;
+            ImDrawList* mbDl = ImGui::GetWindowDrawList();
+            const ImVec2 mb = ImGui::GetWindowPos();
+            const float mbW = vp->WorkSize.x;
+            const float cy = mb.y + Px(17.0f);
 
-        ImDrawList* mbDl = ImGui::GetWindowDrawList();
-        const ImVec2 mbPos = ImGui::GetWindowPos();
-        const float barCy = mbPos.y + modeBarH * 0.5f;
-        // Kinetik app logo + Home SVG + mode pills
-        if (!kinetik::ui::DrawUiIcon(mbDl, app.assets, kinetik::ui::UiIcon::AppLogo, ImVec2(mbPos.x + 17.0f, barCy), 19.0f * dpiScale)) {
-            const ImVec2 l0(mbPos.x + 8.0f, barCy - 9.0f);
-            const ImVec2 l1(mbPos.x + 26.0f, barCy + 9.0f);
-            mbDl->AddRectFilled(l0, l1, IM_COL32(17, 22, 34, 255), 4.0f);
-            mbDl->AddRect(l0, l1, IM_COL32(6, 108, 231, 255), 4.0f, 0, 1.2f);
-            if (app.boldFont) ImGui::PushFont(app.boldFont);
-            const ImVec2 kSz = ImGui::CalcTextSize("K");
-            mbDl->AddText(ImVec2((l0.x + l1.x - kSz.x) * 0.5f, (l0.y + l1.y - kSz.y) * 0.5f), IM_COL32(255, 255, 255, 255), "K");
-            if (app.boldFont) ImGui::PopFont();
-        }
-        if (!kinetik::ui::DrawUiIcon(mbDl, app.assets, kinetik::ui::UiIcon::Home, ImVec2(mbPos.x + 42.0f, barCy), 15.0f * dpiScale, kinetik::ui::kColText)) {
-            kinetik::ui::icons::DrawHomeIcon(mbDl, ImVec2(mbPos.x + 42.0f, barCy), 7.5f, kinetik::ui::kColTextDim);
-        }
-        ImGui::SetCursorPos(ImVec2(60.0f, (modeBarH - ImGui::GetFrameHeight()) * 0.5f));
+            auto iconBtn = [&](const char* id, UiIcon icon, float cx, float size, const char* tip) {
+                const float half = Px(15.0f);
+                ImGui::SetCursorScreenPos(ImVec2(cx - half, mb.y + 1.0f));
+                const bool clicked = ImGui::InvisibleButton(id, ImVec2(half * 2.0f, modeBarH - Px(4.0f)));
+                const bool hov = ImGui::IsItemHovered();
+                DrawUiIcon(mbDl, app.assets, icon, ImVec2(cx, cy - 1.0f), Px(size), hov ? kColTextBright : kColIcon);
+                if (hov && app.prefs.showTooltips) ImGui::SetTooltip("%s", tip);
+                return clicked;
+            };
+            if (iconBtn("##home", UiIcon::Home, mb.x + Px(39.0f), 19.0f, "Open Project")) app.requestOpen = true;
 
-        auto modePill = [&](const char* lbl, int idx, bool withChevron, auto action) {
-            const bool active = (app.workspaceTab == idx);
-            ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.961f, 0.961f, 0.961f, 1.0f) : ImVec4(0.750f, 0.750f, 0.750f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.06f));
-            const ImVec2 p0 = ImGui::GetCursorScreenPos();
-            if (ImGui::SmallButton(lbl)) action();
-            const ImVec2 p1 = ImGui::GetItemRectMax();
-            if (withChevron) {
-                const float cx = p1.x + 6.0f;
-                const float cy = (p0.y + p1.y) * 0.5f + 1.0f;
-                mbDl->AddLine(ImVec2(cx - 3.5f, cy - 1.5f), ImVec2(cx, cy + 2.0f), active ? kinetik::ui::kColTextBright : kinetik::ui::kColTextDim, 1.3f);
-                mbDl->AddLine(ImVec2(cx, cy + 2.0f), ImVec2(cx + 3.5f, cy - 1.5f), active ? kinetik::ui::kColTextBright : kinetik::ui::kColTextDim, 1.3f);
+            auto modeTab = [&](const char* lbl, int idx, float ox, bool chevron) {
+                const bool active = (app.workspaceTab == idx);
+                const float x = mb.x + Px(ox);
+                const ImVec2 tsz = TextSize(nullptr, kFontUi, lbl);
+                const float w = tsz.x + (chevron ? Px(16.0f) : 0.0f);
+                ImGui::SetCursorScreenPos(ImVec2(x - Px(6.0f), mb.y + 1.0f));
+                const bool clicked = ImGui::InvisibleButton(lbl, ImVec2(w + Px(12.0f), modeBarH - Px(4.0f)));
+                const ImU32 col = (active || ImGui::IsItemHovered()) ? kColTextBright : kColTextDim;
+                DrawTextAt(mbDl, nullptr, kFontUi, x, cy, col, lbl);
+                if (chevron) DrawUiIcon(mbDl, app.assets, UiIcon::ChevronDown, ImVec2(x + tsz.x + Px(12.0f), cy), Px(10.0f), col);
+                if (active) mbDl->AddRectFilled(ImVec2(x, mb.y + Px(29.0f)), ImVec2(x + w, mb.y + Px(31.0f)), kColText);
+                return clicked;
+            };
+            if (modeTab("Import", 0, 79.0f, false)) app.requestImportDialog = true;
+            if (modeTab("Edit", 1, 142.0f, true)) app.workspaceTab = 1;
+            if (modeTab("Color", 3, 203.0f, false)) { app.workspaceTab = 3; app.ecColorOpen = true; ImGui::SetWindowFocus("###Inspector"); }
+            if (modeTab("Export", 2, 259.0f, false)) app.showExportDialog = true;
+
+            const std::string titleTxt = app.project.name + (app.HasUnsavedChanges() ? " - Edited" : "");
+            DrawTextAt(mbDl, nullptr, kFontUi, mb.x + mbW * 0.5f, cy, kColText, titleTxt.c_str(), 0.5f);
+
+            // Right-aligned chrome icons (offsets from the right edge)
+            const float rx = mb.x + mbW;
+            if (iconBtn("##qexp", UiIcon::QuickExport, rx - Px(379.0f), 17.0f, "Export")) app.showExportDialog = true;
+            if (iconBtn("##wksp", UiIcon::Workspaces, rx - Px(335.0f), 17.0f, "Workspaces")) ImGui::OpenPopup("##WorkspacesMenu");
+            if (iconBtn("##flask", UiIcon::Flask, rx - Px(291.0f), 18.0f, "Preferences")) app.showPreferencesModal = true;
+            if (iconBtn("##evts", UiIcon::Feedback, rx - Px(247.0f), 17.0f, "Events")) ImGui::SetWindowFocus("###Events");
+            if (iconBtn("##srch", UiIcon::SearchSparkle, rx - Px(203.0f), 18.0f, "Search Effects")) ImGui::SetWindowFocus("###Effects");
+            if (iconBtn("##mute", app.masterMuted ? UiIcon::AudioMute : UiIcon::Speaker, rx - Px(160.0f), 17.0f, "Mute Master Audio")) app.masterMuted = !app.masterMuted;
+            DrawUiIcon(mbDl, app.assets, UiIcon::ToolFlyout, ImVec2(rx - Px(147.0f), cy + Px(9.0f)), Px(4.0f), kColIcon);
+            if (iconBtn("##full", UiIcon::Fullscreen, rx - Px(115.0f), 17.0f, "Toggle Fullscreen")) app.requestToggleFullscreen = true;
+            if (iconBtn("##keys", UiIcon::Help, rx - Px(72.0f), 18.0f, "Keyboard Shortcuts")) app.showKeyboardShortcutsModal = true;
+            const ImVec2 logoC(rx - Px(26.0f), cy);
+            mbDl->AddCircleFilled(logoC, Px(12.0f), IM_COL32(0, 0, 0, 255), 32);
+            DrawUiIcon(mbDl, app.assets, UiIcon::AppLogo, logoC, Px(14.0f));
+
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
+            if (ImGui::BeginPopup("##WorkspacesMenu")) {
+                if (ImGui::MenuItem("Editing", nullptr, app.workspaceTab == 1)) app.workspaceTab = 1;
+                if (ImGui::MenuItem("Reset to Saved Layout")) app.requestDockReset = true;
+                ImGui::EndPopup();
             }
-            if (active) {
-                const float ulRight = withChevron ? (p1.x + 11.0f) : (p1.x - 2.0f);
-                mbDl->AddLine(ImVec2(p0.x + 2.0f, mbPos.y + modeBarH - 2.0f), ImVec2(ulRight, mbPos.y + modeBarH - 2.0f), kinetik::ui::kColTextBright, 2.0f);
-            }
-            ImGui::PopStyleColor(3);
-            ImGui::SameLine(0.0f, withChevron ? 22.0f : 16.0f);
-        };
-        modePill("Import", 0, false, [&]() { app.requestImportDialog = true; });
-        modePill("Edit",   1, true,  [&]() { app.workspaceTab = 1; });
-        modePill("Color",  3, false, [&]() { app.workspaceTab = 3; app.ecColorOpen = true; });
-        modePill("Export", 2, false, [&]() { app.showExportDialog = true; });
+            ImGui::PopStyleVar();
 
-        // Centered "<ProjectName> - Edited" in crisp #E8E8E8
-        const std::string titleTxt = app.project.name + " - Edited";
-        const ImVec2 tsz = ImGui::CalcTextSize(titleTxt.c_str());
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, (vp->WorkSize.x - tsz.x) * 0.5f));
-        ImGui::TextColored(ImVec4(0.910f, 0.910f, 0.910f, 1.0f), "%s", titleTxt.c_str());
-
-        // Right-aligned chrome icon cluster
-        const float rStart = vp->WorkSize.x - 224.0f;
-        const ImU32 ic = kinetik::ui::kColText;
-        const float isz = 15.5f * dpiScale;
-        auto hdrIc = [&](kinetik::ui::UiIcon icon, float ox, auto fallback) {
-            if (!kinetik::ui::DrawUiIcon(mbDl, app.assets, icon, ImVec2(mbPos.x + rStart + ox, barCy), isz, ic)) {
-                fallback(mbDl, ImVec2(mbPos.x + rStart + ox, barCy), 6.5f, ic);
-            }
-        };
-        hdrIc(kinetik::ui::UiIcon::QuickExport, 0.0f,   kinetik::ui::icons::DrawExportIcon);
-        hdrIc(kinetik::ui::UiIcon::Workspaces,  28.0f,  kinetik::ui::icons::DrawWorkspacesIcon);
-        hdrIc(kinetik::ui::UiIcon::CheckCircle, 56.0f,  kinetik::ui::icons::DrawCheckCircleIcon);
-        hdrIc(kinetik::ui::UiIcon::Feedback,    84.0f,  kinetik::ui::icons::DrawSpeechIcon);
-        hdrIc(kinetik::ui::UiIcon::Help,        112.0f, kinetik::ui::icons::DrawBulbIcon);
-        hdrIc(kinetik::ui::UiIcon::Search,      140.0f, kinetik::ui::icons::DrawSearchIcon);
-        if (!kinetik::ui::DrawUiIcon(mbDl, app.assets, kinetik::ui::UiIcon::Speaker, ImVec2(mbPos.x + rStart + 168.0f, barCy), isz, ic)) {
-            kinetik::ui::icons::DrawSpeaker(mbDl, ImVec2(mbPos.x + rStart + 168.0f, barCy), 6.2f, ic, app.masterMuted);
+            mbDl->AddRectFilled(ImVec2(mb.x, mb.y + modeBarH - Px(2.0f)), ImVec2(rx, mb.y + modeBarH), kColBgGutter);
         }
-        hdrIc(kinetik::ui::UiIcon::Fullscreen,  196.0f, kinetik::ui::icons::DrawFullscreenIcon);
-
-        mbDl->AddLine(ImVec2(mbPos.x, mbPos.y + modeBarH - 1.0f), ImVec2(mbPos.x + vp->WorkSize.x, mbPos.y + modeBarH - 1.0f), kinetik::ui::kColBgGutter, 2.0f);
         ImGui::End();
         ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
+        ImGui::PopStyleVar(2);
 
         // ---------- Main DockSpace (exact remaining viewport height + pure black splitters) ----------
         const float dockY = vp->Pos.y + menuH + modeBarH;
@@ -1058,20 +1190,32 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
 
         const ImGuiID dockId = ImGui::GetID("KinetikWorkspaceDock");
+        // The tab strip is laid out here: 24px high, small font, wide gaps between tab labels.
+        ImGui::PushFont(nullptr, kinetik::ui::FontPx(kinetik::ui::kFontSmall));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kinetik::ui::Px(18.0f), (kinetik::ui::Px(24.0f) - ImGui::GetFontSize()) * 0.5f));
+        static ImVec2 s_lastDockSize(0.0f, 0.0f);
+        if (dockH > 100.0f && (dockSize.x != s_lastDockSize.x || dockSize.y != s_lastDockSize.y)) {
+            if (!firstLayout) RescaleDockLayout(dockId, s_lastDockSize, dockSize);
+            s_lastDockSize = dockSize;
+        }
         ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_NoWindowMenuButton);
+        ImGui::PopStyleVar();
+        ImGui::PopFont();
         if (firstLayout || app.requestDockReset) {
             BuildDefaultDockLayout(dockId, dockSize);
             firstLayout = false;
             app.requestDockReset = false;
+            app.startupFocusStep = 0; // reselect the Project tab once the new layout is up
         }
         ImGui::End();
         ImGui::PopStyleColor(2);
         ImGui::PopStyleVar();
 
-        kinetik::ui::DrawProjectView(app);
+        // Docked tabs follow submission order: Effects | Effect Controls | Events | Project
         kinetik::ui::DrawEffectsView(app);
         kinetik::ui::DrawEffectControlsView(app);
         DrawEventsView(app);
+        kinetik::ui::DrawProjectView(app);
         kinetik::ui::DrawMonitorView(app, compositor);
         kinetik::ui::DrawSourceMonitorView(app, compositor);
         kinetik::ui::DrawToolsView(app);
@@ -1080,12 +1224,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         kinetik::ui::DrawModals(app);
         kinetik::ui::DrawExportDialog(app, compositor);
 
-        // Smart default tab focus: Empty -> Project + Source, Loaded -> Effect Controls + Source.
+        // Start on the Project tab with the Timeline focused.
         const bool hasClips = ProjectHasAnyClips(app.project);
         if (app.startupFocusStep == 1) {
-            ImGui::SetWindowFocus("###Source");
+            ImGui::SetWindowFocus("###Project");
         } else if (app.startupFocusStep == 2) {
-            ImGui::SetWindowFocus(hasClips ? "###EffectControls" : "###Project");
+            ImGui::SetWindowFocus(hasClips ? "###Timeline" : "###Project");
         }
         if (app.startupFocusStep < 4) ++app.startupFocusStep;
 

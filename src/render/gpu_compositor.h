@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace kinetik {
@@ -65,6 +66,9 @@ public:
 
     // Uploads a decoded BGRA frame as an immutable D3D11 SRV (for Project Panel thumbnails).
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CreateTextureFromFrame(const DecodedFrame& frame);
+
+    // Rasterizes a TextParams clip to a straight-alpha 32-bit BGRA frame using GDI+.
+    std::shared_ptr<DecodedFrame> RasterizeTextClip(const TextParams& tp, int32_t width, int32_t height);
 
     // Headless unit test helpers.
     bool CompositeSingleFrameForTest(
@@ -160,6 +164,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D11BlendState> opaqueBlend_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rast_;
     bool tearingSupported_ = false;
+
+    struct CachedTextFrame {
+        uint64_t hash = 0;
+        std::shared_ptr<DecodedFrame> frame;
+    };
+    std::unordered_map<EntityId, CachedTextFrame> textCache_;
+    ULONG_PTR gdiplusToken_ = 0;
 };
 
 } // namespace kinetik

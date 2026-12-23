@@ -204,8 +204,7 @@ void DrawEffectsView(AppState& state) {
     static int s_selectedCat = CatAll;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
     static bool s_fxVisible = false;
-    const std::string fxTitle = std::string("  Effects") + (s_fxVisible ? "      " : "  ") + "###Effects";
-    s_fxVisible = ImGui::Begin(fxTitle.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
+    s_fxVisible = ImGui::Begin("Effects###Effects", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
     if (!s_fxVisible) {
         ImGui::End();
         ImGui::PopStyleVar();
@@ -295,11 +294,6 @@ void DrawEffectsView(AppState& state) {
     }
     ImGui::EndChild();
 
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
-        const ImVec2 wp = ImGui::GetWindowPos();
-        const ImVec2 ws = ImGui::GetWindowSize();
-        icons::DrawFocusBorder(topDl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
-    }
 
     ImGui::End();
     ImGui::PopStyleVar();

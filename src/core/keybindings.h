@@ -19,6 +19,8 @@ enum class ShortcutAction : uint8_t {
     Copy,
     Paste,
     KeyboardShortcuts,
+    Preferences,
+    NewTextLayer,
 
     // Timeline / Editing
     AddEdit,
@@ -60,6 +62,7 @@ enum class ShortcutAction : uint8_t {
     ToolSlip,
     ToolHand,
     ToolZoom,
+    ToolType,
 
     Count
 };

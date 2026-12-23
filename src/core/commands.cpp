@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -406,6 +407,146 @@ bool MoveClipToTrack(Project& project, EntityId clipId, TickTime newStart, int t
     return true;
 }
 
+bool MoveClips(
+    Project& project,
+    const std::vector<EntityId>& clipIds,
+    TickTime deltaTicks,
+    int videoTrackDelta,
+    int audioTrackDelta,
+    bool includeLinked)
+{
+    if (clipIds.empty() || (deltaTicks == 0 && videoTrackDelta == 0 && audioTrackDelta == 0)) return false;
+    const auto toMove = ExpandWithLinked(project.sequence, clipIds, includeLinked);
+    if (toMove.empty()) return false;
+
+    struct PendingMove {
+        TrackType type = TrackType::Video;
+        int srcTrackIdx = 0;
+        int dstTrackIdx = 0;
+        Clip clip;
+    };
+
+    TickTime minStart = std::numeric_limits<TickTime>::max();
+    int vMin = 1000000, vMax = -1;
+    int aMin = 1000000, aMax = -1;
+    bool anyFound = false;
+
+    auto inspect = [&](const std::vector<Track>& tracks, int& tMin, int& tMax) {
+        for (size_t ti = 0; ti < tracks.size(); ++ti) {
+            if (tracks[ti].locked) continue;
+            for (const auto& c : tracks[ti].clips) {
+                if (toMove.count(c.id) == 0) continue;
+                anyFound = true;
+                minStart = std::min(minStart, c.timelineStart);
+                tMin = std::min(tMin, static_cast<int>(ti));
+                tMax = std::max(tMax, static_cast<int>(ti));
+            }
+        }
+    };
+    inspect(project.sequence.videoTracks, vMin, vMax);
+    inspect(project.sequence.audioTracks, aMin, aMax);
+    if (!anyFound) return false;
+
+    const TickTime effDelta = std::max(deltaTicks, -minStart);
+    int effVDelta = 0;
+    if (vMax >= 0 && !project.sequence.videoTracks.empty()) {
+        effVDelta = std::clamp(videoTrackDelta, -vMin, static_cast<int>(project.sequence.videoTracks.size()) - 1 - vMax);
+    }
+    int effADelta = 0;
+    if (aMax >= 0 && !project.sequence.audioTracks.empty()) {
+        effADelta = std::clamp(audioTrackDelta, -aMin, static_cast<int>(project.sequence.audioTracks.size()) - 1 - aMax);
+    }
+    if (effDelta == 0 && effVDelta == 0 && effADelta == 0) return false;
+
+    // Respect locked destination tracks: if any destination track is locked, cancel that track-type delta.
+    auto checkLockedDst = [&](const std::vector<Track>& tracks, int effD) -> int {
+        if (effD == 0) return 0;
+        for (size_t ti = 0; ti < tracks.size(); ++ti) {
+            if (tracks[ti].locked) continue;
+            for (const auto& c : tracks[ti].clips) {
+                if (toMove.count(c.id) == 0) continue;
+                const int dst = std::clamp(static_cast<int>(ti) + effD, 0, static_cast<int>(tracks.size()) - 1);
+                if (tracks[dst].locked) return 0;
+            }
+        }
+        return effD;
+    };
+    effVDelta = checkLockedDst(project.sequence.videoTracks, effVDelta);
+    effADelta = checkLockedDst(project.sequence.audioTracks, effADelta);
+    if (effDelta == 0 && effVDelta == 0 && effADelta == 0) return false;
+
+    std::vector<PendingMove> moved;
+    auto extract = [&](std::vector<Track>& tracks, TrackType tt, int effD) {
+        for (size_t ti = 0; ti < tracks.size(); ++ti) {
+            if (tracks[ti].locked) continue;
+            std::vector<Clip> keep;
+            keep.reserve(tracks[ti].clips.size());
+            for (auto& c : tracks[ti].clips) {
+                if (toMove.count(c.id) > 0) {
+                    const int dst = std::clamp(static_cast<int>(ti) + effD, 0, static_cast<int>(tracks.size()) - 1);
+                    c.timelineStart = std::max<TickTime>(0, c.timelineStart + effDelta);
+                    moved.push_back({ tt, static_cast<int>(ti), dst, std::move(c) });
+                } else {
+                    keep.push_back(std::move(c));
+                }
+            }
+            tracks[ti].clips = std::move(keep);
+        }
+    };
+    extract(project.sequence.videoTracks, TrackType::Video, effVDelta);
+    extract(project.sequence.audioTracks, TrackType::Audio, effADelta);
+
+    for (auto& pm : moved) {
+        auto& tracks = (pm.type == TrackType::Video) ? project.sequence.videoTracks : project.sequence.audioTracks;
+        tracks[pm.dstTrackIdx].clips.push_back(std::move(pm.clip));
+    }
+    project.sequence.SortAllTracks();
+    return true;
+}
+
+EntityId AddTextClip(
+    Project& project,
+    TickTime atTick,
+    const std::string& initialText,
+    int preferredVideoTrack,
+    TickTime durationTicks)
+{
+    if (project.sequence.videoTracks.empty()) {
+        AddTrack(project, TrackType::Video);
+    }
+    int vt = preferredVideoTrack;
+    if (vt < 0 || vt >= static_cast<int>(project.sequence.videoTracks.size())) {
+        // Prefer an upper video track that does not already have a clip covering atTick.
+        vt = -1;
+        for (int i = 0; i < static_cast<int>(project.sequence.videoTracks.size()); ++i) {
+            if (!project.sequence.videoTracks[i].locked && project.sequence.videoTracks[i].FindClipAt(atTick) < 0) {
+                vt = i;
+                if (i >= 1) break;
+            }
+        }
+        if (vt < 0) {
+            AddTrack(project, TrackType::Video);
+            vt = static_cast<int>(project.sequence.videoTracks.size()) - 1;
+        }
+    }
+
+    Clip tc;
+    tc.id = project.AllocId();
+    tc.assetId = 0;
+    tc.name = initialText.empty() ? "New Text" : initialText;
+    tc.timelineStart = std::max<TickTime>(0, atTick);
+    tc.duration = std::max<TickTime>(FrameDurationTicks(project.sequence.fps), durationTicks);
+    tc.sourceIn = 0;
+    tc.color = 0xFF763A84u; // Purple/magenta graphic clip tint (ABGR)
+    tc.overlayMode = ClipOverlayMode::Opacity;
+    tc.text.enabled = true;
+    tc.text.text = initialText.empty() ? "New Text" : initialText;
+    const EntityId id = tc.id;
+    project.sequence.videoTracks[vt].clips.push_back(std::move(tc));
+    project.sequence.SortAllTracks();
+    return id;
+}
+
 bool TrimClipLeft(Project& project, EntityId clipId, TickTime newTimelineStart, bool trimLinked) {
     const TickTime minDur = FrameDurationTicks(project.sequence.fps);
     auto apply = [&](EntityId id) -> bool {
@@ -650,7 +791,7 @@ Track& AddTrack(Project& project, TrackType type) {
     t.type = type;
     t.name = (type == TrackType::Video ? "V" : "A") + std::to_string(tracks.size() + 1);
     t.displayName = (type == TrackType::Video ? "Video " : "Audio ") + std::to_string(tracks.size() + 1);
-    t.heightPx = (type == TrackType::Video) ? 28.0f : 60.0f;
+    t.heightPx = 40.0f;
     t.targeted = true;
     tracks.push_back(std::move(t));
     return tracks.back();

@@ -13,12 +13,10 @@ namespace kinetik::ui {
 
 namespace {
 
-constexpr float kHeaderWidth     = 236.0f;
-constexpr float kRulerHeight     = 44.0f;
-constexpr float kBottomRailH     = 16.0f;
 constexpr float kTrackGap        = 1.0f;
 constexpr float kEdgeGrabPx      = 7.0f;
 constexpr float kTimelineLeftPad = 6.0f;
+constexpr float kExpandedTrackH  = 46.0f; // taller tracks also show names, keyframe lines and stream tags
 
 void AutoScrollEdge(TickTime& scrollTick, double secPerPx, float mouseX, float leftX, float rightX, float dt) {
     const float margin = 28.0f;
@@ -61,7 +59,8 @@ void DrawStereoClipWaveform(
     float paneRightX,
     float tickOriginX,
     ImU32 waveCol,
-    ImU32 seamCol)
+    ImU32 axisColL,
+    ImU32 axisColR)
 {
     if ((!pcm || pcm->left.empty()) && (!peaks || peaks->empty())) return;
     const float h = clipY1 - clipY0;
@@ -74,7 +73,7 @@ void DrawStereoClipWaveform(
     const float chH = h * 0.5f;
     const float midL = clipY0 + chH * 0.5f;
     const float midR = midSplit + chH * 0.5f;
-    const float amp = chH * 0.45f;
+    const float amp = chH * 0.40f;
 
     const bool isMuted = (clip.disabled || clip.audio.muted || trackMuted);
     if (isMuted) {
@@ -85,10 +84,9 @@ void DrawStereoClipWaveform(
     }
     const ImU32 clipRed = IM_COL32(255, 82, 82, isMuted ? 110 : 240);
 
-    // Crisp dark 1px stereo channel seam
-    dl->AddLine(ImVec2(xStart, midSplit), ImVec2(xEnd, midSplit), seamCol, 1.0f);
-    dl->AddLine(ImVec2(xStart, midL), ImVec2(xEnd, midL), IM_COL32(255, 255, 255, 32), 1.0f);
-    dl->AddLine(ImVec2(xStart, midR), ImVec2(xEnd, midR), IM_COL32(255, 255, 255, 32), 1.0f);
+    // Zero line of each channel
+    dl->AddRectFilled(ImVec2(xStart, std::floor(midL)), ImVec2(xEnd, std::floor(midL) + 1.0f), axisColL);
+    dl->AddRectFilled(ImVec2(xStart, std::floor(midR)), ImVec2(xEnd, std::floor(midR) + 1.0f), axisColR);
 
     bool hasPrev = false;
     float prevHiL = midL, prevLoL = midL, prevHiR = midR, prevLoR = midR;
@@ -172,10 +170,15 @@ void DrawClipRubberband(ImDrawList* dl, const Clip& c, bool isVideo, float x0, f
 
 void DrawTimelineView(AppState& state) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    const bool isEmptyTimeline = (!state.sequenceActive && !state.HasAnyClips());
+    const float kHeaderWidth = Px(205.0f);
+    const float kRulerHeight = Px(55.0f);
+    const float kBottomRailH = Px(17.0f);
+    const float kVScrollW = Px(28.0f);
+    const float kInset = Px(13.0f); // left margin of track headers and rails
+    const bool isEmptyTimeline = state.timelineClosed || (!state.sequenceActive && !state.HasAnyClips());
     const std::string tlTitle = isEmptyTimeline
-                                    ? "  Timeline: (no sequences)      ###Timeline"
-                                    : ("  " + state.project.sequence.name + "      ###Timeline");
+                                    ? "Timeline: (no sequences)###Timeline"
+                                    : (state.project.sequence.name + "###Timeline");
     ImGui::Begin(tlTitle.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -191,16 +194,14 @@ void DrawTimelineView(AppState& state) {
         if (ImGui::BeginDragDropTarget()) {
             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KINETIK_ASSET")) {
                 const EntityId assetId = *static_cast<const EntityId*>(payload->Data);
-                TryAppendAssetWithMismatchCheck(state, assetId, 0);
+                state.timelineClosed = false;
+                TryAppendAssetWithMismatchCheck(state, assetId, state.HasAnyClips() ? state.project.sequence.Duration() : 0);
             }
             ImGui::EndDragDropTarget();
         }
         const char* prompt = "Drop media here to create a sequence.";
         const ImVec2 pSz = ImGui::CalcTextSize(prompt);
         dl->AddText(ImVec2(origin.x + (totalW - pSz.x) * 0.5f, origin.y + (totalH - pSz.y) * 0.5f), kColTextMuted, prompt);
-        if (ImGui::IsWindowFocused()) {
-            icons::DrawFocusBorder(dl, origin, ImVec2(origin.x + totalW, origin.y + totalH));
-        }
         ImGui::End();
         ImGui::PopStyleVar();
         return;
@@ -208,7 +209,7 @@ void DrawTimelineView(AppState& state) {
 
     const float paneX = origin.x + kHeaderWidth;
     const float tickOriginX = paneX + kTimelineLeftPad;
-    const float paneRightX = origin.x + totalW - 12.0f;
+    const float paneRightX = origin.x + totalW - kVScrollW;
     const float viewPaneW = std::max(60.0f, paneRightX - paneX);
     const float paneW = std::max(60.0f, totalW - kHeaderWidth);
     const float tracksTopY = origin.y + kRulerHeight;
@@ -241,14 +242,25 @@ void DrawTimelineView(AppState& state) {
         float h = 32.0f;
     };
     std::vector<TrackSlot> slots;
-    float curY = tracksTopY + 1.0f - state.timelineScrollY;
+    // The V/A divider rests near the middle; video tracks stack upwards from it.
+    const float mixH = Px(41.0f);
+    const float kDividerH = Px(4.0f);
+    const float zoneH = tracksBotY - tracksTopY;
+    float videoH = 0.0f, audioH = 0.0f;
+    for (const auto& t : state.project.sequence.videoTracks) videoH += t.heightPx + kTrackGap;
+    for (const auto& t : state.project.sequence.audioTracks) audioH += t.heightPx + kTrackGap;
+    const float contentH = videoH + kDividerH + audioH + mixH;
+    const float topPad = std::round(std::clamp(zoneH * 0.497f - videoH, 0.0f, std::max(0.0f, zoneH - contentH)));
+    state.timelineScrollY = std::clamp(state.timelineScrollY, 0.0f, std::max(0.0f, contentH - zoneH));
+    float curY = std::round(tracksTopY + topPad - state.timelineScrollY);
+    const float firstLineY = curY - 1.0f;
     for (int i = static_cast<int>(state.project.sequence.videoTracks.size()) - 1; i >= 0; --i) {
         Track& tr = state.project.sequence.videoTracks[i];
         slots.push_back({ &tr, i, true, curY, tr.heightPx });
         curY += tr.heightPx + kTrackGap;
     }
-    const float vaDividerY = curY + 1.0f;
-    curY += 3.0f;
+    const float vaDividerY = curY;
+    curY += kDividerH;
     for (size_t i = 0; i < state.project.sequence.audioTracks.size(); ++i) {
         Track& tr = state.project.sequence.audioTracks[i];
         slots.push_back({ &tr, static_cast<int>(i), false, curY, tr.heightPx });
@@ -362,157 +374,77 @@ void DrawTimelineView(AppState& state) {
     auto inCircle = [&](ImVec2 c, float r) {
         return hovered && std::hypot(mouse.x - c.x, mouse.y - c.y) <= r;
     };
+    dl->PushClipRect(ImVec2(origin.x, tracksTopY), ImVec2(origin.x + totalW, tracksBotY), true);
+    if (!slots.empty()) dl->AddRectFilled(ImVec2(origin.x + kInset, firstLineY), ImVec2(paneRightX, firstLineY + 1.0f), kColBorder);
     for (const auto& s : slots) {
         if (s.y + s.h < tracksTopY || s.y > tracksBotY) continue;
-        dl->AddRectFilled(ImVec2(origin.x, s.y), ImVec2(paneX - 1.0f, s.y + s.h), kColBgPanel);
-        dl->AddRectFilled(ImVec2(paneX, s.y), ImVec2(origin.x + totalW, s.y + s.h), kColBgCanvas);
-        dl->AddLine(ImVec2(origin.x, s.y + s.h), ImVec2(origin.x + totalW, s.y + s.h), kColBorder);
+        Track& tr = *s.track;
+        dl->AddRectFilled(ImVec2(origin.x + kInset, s.y + s.h), ImVec2(paneRightX, s.y + s.h + 1.0f), kColBorder);
 
-        if (hovered && mouse.x >= origin.x && mouse.x < paneX && std::fabs(mouse.y - (s.y + s.h)) <= 4.0f) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        const bool inHeader = hovered && mouse.x >= origin.x && mouse.x < paneX && mouse.y >= s.y && mouse.y <= s.y + s.h && mouse.y >= tracksTopY;
+        const bool onResizeEdge = hovered && mouse.x >= origin.x && mouse.x < paneX && std::fabs(mouse.y - (s.y + s.h)) <= 3.0f;
+        if (onResizeEdge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+
+        const bool expanded = s.h >= kExpandedTrackH + 8.0f;
+        const float cy = std::round(expanded ? s.y + Px(18.0f) : s.y + s.h * 0.5f);
+        const float midY = s.y + s.h * 0.5f;
+        const float ctlR = Px(10.0f);
+        auto hot = [&](float ox) { return inHeader && !onResizeEdge && std::fabs(mouse.x - (origin.x + Px(ox))) <= ctlR && std::fabs(mouse.y - cy) <= ctlR; };
+        auto icon = [&](float ox, UiIcon ic, float size, ImU32 col, const char* tip) {
+            const bool h = hot(ox);
+            DrawUiIcon(dl, state.assets, ic, ImVec2(origin.x + Px(ox), cy), Px(size), h ? kColTextBright : col);
+            if (h && state.prefs.showTooltips) ImGui::SetTooltip("%s", tip);
+            return h && ImGui::IsMouseClicked(0);
+        };
+        auto letter = [&](float ox, const char* txt, bool on, ImU32 onCol, const char* tip) {
+            const bool h = hot(ox);
+            const ImVec2 c(origin.x + Px(ox), cy);
+            if (on) dl->AddRectFilled(ImVec2(c.x - Px(8.0f), c.y - Px(8.0f)), ImVec2(c.x + Px(8.0f), c.y + Px(8.0f)), onCol, Px(2.0f));
+            DrawTextAt(dl, nullptr, kFontSmall, c.x, c.y, on ? IM_COL32(20, 20, 20, 255) : (h ? kColTextBright : kColTextMuted), txt, 0.5f);
+            if (h && state.prefs.showTooltips) ImGui::SetTooltip("%s", tip);
+            return h && ImGui::IsMouseClicked(0);
+        };
+        // Source-patch and track-target columns: a blue pill when on, plain (or no) label when off.
+        auto pill = [&](float ox, bool on, bool showOff, const char* tip) {
+            const ImVec2 a(origin.x + Px(ox), s.y), b(origin.x + Px(ox + 24.0f), s.y + s.h);
+            const bool h = inHeader && !onResizeEdge && mouse.x >= a.x && mouse.x <= b.x;
+            if (on) dl->AddRectFilled(a, b, kColTrackBlue, Px(4.0f));
+            else if (h) dl->AddRectFilled(a, b, kColBgHover, Px(4.0f));
+            if (on || showOff || h) DrawTextAt(dl, on ? state.boldFont : nullptr, kFontSmall, (a.x + b.x) * 0.5f, midY, on ? IM_COL32_WHITE : kColTextDim, tr.name.c_str(), 0.5f);
+            if (h && state.prefs.showTooltips) ImGui::SetTooltip("%s", tip);
+            return h && ImGui::IsMouseClicked(0);
+        };
+
+        if (pill(13.0f, tr.sourcePatch, false, "Source Patching for Inserts and Overwrites")) {
+            const bool was = tr.sourcePatch;
+            for (auto& t : s.isVideo ? state.project.sequence.videoTracks : state.project.sequence.audioTracks) t.sourcePatch = false;
+            tr.sourcePatch = !was;
         }
-
-        const float cy = s.y + s.h * 0.5f;
-        const ImVec2 lkC(origin.x + 12.0f, cy);
-        const ImU32 lkCol = s.track->locked ? kColRubberAmber : kColTextDim;
-        if (!DrawUiIcon(dl, state.assets, s.track->locked ? UiIcon::Lock : UiIcon::Unlock, lkC, 12.0f, lkCol)) {
-            icons::DrawLock(dl, lkC, 5.2f, lkCol, s.track->locked);
-        }
-        if (inCircle(lkC, 8.0f)) ImGui::SetTooltip("Toggle Track Lock");
-
-        // Independent dual columns: Source Patch [V1] and Track Target [V1]
-        const ImVec2 sp0(origin.x + 24.0f, s.y + 3.0f);
-        const ImVec2 sp1(origin.x + 50.0f, s.y + s.h - 3.0f);
-        const ImVec2 tt0(origin.x + 54.0f, s.y + 3.0f);
-        const ImVec2 tt1(origin.x + 80.0f, s.y + s.h - 3.0f);
-
-        dl->AddRectFilled(sp0, sp1, s.track->sourcePatch ? kColTrackBlue : kColBgInput, 3.0f);
-        if (!s.track->sourcePatch) dl->AddRect(sp0, sp1, kColBorder, 3.0f);
-        const ImVec2 tnSz = ImGui::CalcTextSize(s.track->name.c_str());
-        const float halfFont = ImGui::GetFontSize() * 0.5f;
-        dl->AddText(ImVec2((sp0.x + sp1.x - tnSz.x) * 0.5f, cy - halfFont), s.track->sourcePatch ? IM_COL32(255, 255, 255, 255) : kColTextDim, s.track->name.c_str());
-
-        dl->AddRectFilled(tt0, tt1, s.track->targeted ? kColTrackBlue : kColBgInput, 3.0f);
-        if (!s.track->targeted) dl->AddRect(tt0, tt1, kColBorder, 3.0f);
-        dl->AddText(ImVec2((tt0.x + tt1.x - tnSz.x) * 0.5f, cy - halfFont), s.track->targeted ? IM_COL32(255, 255, 255, 255) : kColTextBright, s.track->name.c_str());
-
-        if (inRect(sp0, sp1)) ImGui::SetTooltip("Source Patching for Inserts and Overwrites");
-        if (inRect(tt0, tt1)) ImGui::SetTooltip("Toggle Track Targeting");
-
+        if (icon(51.0f, tr.locked ? UiIcon::Lock : UiIcon::Unlock, 16.0f, tr.locked ? kColRubberAmber : kColIcon, "Toggle Track Lock")) tr.locked = !tr.locked;
+        if (pill(61.0f, tr.targeted, true, "Toggle Track Targeting")) tr.targeted = !tr.targeted;
+        if (icon(98.5f, tr.syncLock ? UiIcon::SyncLock : UiIcon::SyncLockOff, 14.0f, kColIcon, "Toggle Sync Lock")) tr.syncLock = !tr.syncLock;
         if (s.isVideo) {
-            const ImVec2 syC(origin.x + 96.0f, cy);
-            if (!DrawUiIcon(dl, state.assets, s.track->syncLock ? UiIcon::SyncLock : UiIcon::SyncLockOff, syC, 13.0f, s.track->syncLock ? IM_COL32_WHITE : kColTextMuted)) {
-                icons::DrawSyncLock(dl, syC, 5.6f, kColTextDim, s.track->syncLock);
-            }
-            if (inCircle(syC, 8.0f)) ImGui::SetTooltip("Toggle Sync Lock");
-
-            const ImVec2 eyC(origin.x + 118.0f, cy);
-            const ImU32 eyCol = s.track->visible ? kColTextBright : kColTextMuted;
-            if (!DrawUiIcon(dl, state.assets, s.track->visible ? UiIcon::EyeOn : UiIcon::EyeOff, eyC, 14.0f, eyCol)) {
-                icons::DrawEye(dl, eyC, 6.2f, eyCol, s.track->visible);
-            }
-            if (inCircle(eyC, 10.0f)) ImGui::SetTooltip("Toggle Track Output");
-
-            if (hovered && ImGui::IsMouseClicked(0) && mouse.x >= origin.x && mouse.x < paneX && mouse.y >= s.y && mouse.y <= s.y + s.h) {
-                if (std::fabs(mouse.y - (s.y + s.h)) <= 4.0f) {
-                    state.resizingTrack = true; state.resizeTrackType = s.track->type; state.resizeTrackIdx = s.trackIdx;
-                    state.resizeStartY = mouse.y; state.resizeOrigH = s.h;
-                } else if (std::hypot(mouse.x - lkC.x, mouse.y - lkC.y) <= 8.0f) {
-                    s.track->locked = !s.track->locked;
-                } else if (mouse.x >= sp0.x && mouse.x <= sp1.x) {
-                    const bool was = s.track->sourcePatch;
-                    for (auto& t : state.project.sequence.videoTracks) t.sourcePatch = false;
-                    s.track->sourcePatch = !was;
-                } else if (mouse.x >= tt0.x && mouse.x <= tt1.x) {
-                    s.track->targeted = !s.track->targeted;
-                } else if (std::hypot(mouse.x - syC.x, mouse.y - syC.y) <= 8.0f) {
-                    s.track->syncLock = !s.track->syncLock;
-                } else if (std::hypot(mouse.x - eyC.x, mouse.y - eyC.y) <= 10.0f) {
-                    s.track->visible = !s.track->visible;
-                }
-            }
+            if (icon(121.0f, tr.visible ? UiIcon::EyeOn : UiIcon::EyeOff, 14.0f, tr.visible ? IM_COL32(200, 200, 200, 255) : kColTextMuted, "Toggle Track Output")) tr.visible = !tr.visible;
         } else {
-            ImVec2 syC, m0, m1, s0b, s1b, micC;
-            if (s.h < 46.0f) {
-                syC = ImVec2(origin.x + 96.0f, cy);
-                if (!DrawUiIcon(dl, state.assets, s.track->syncLock ? UiIcon::SyncLock : UiIcon::SyncLockOff, syC, 13.0f, s.track->syncLock ? IM_COL32_WHITE : kColTextMuted)) {
-                    icons::DrawSyncLock(dl, syC, 5.2f, kColTextDim, s.track->syncLock);
-                }
-                m0 = ImVec2(origin.x + 110.0f, cy - 7.5f);
-                m1 = ImVec2(m0.x + 17.0f, cy + 7.5f);
-                s0b = ImVec2(m1.x + 3.0f, m0.y);
-                s1b = ImVec2(s0b.x + 17.0f, m1.y);
-                dl->AddRectFilled(m0, m1, s.track->muted ? IM_COL32(180, 62, 62, 255) : IM_COL32(0, 0, 0, 0), 2.0f);
-                const ImVec2 mSz = ImGui::CalcTextSize("M");
-                dl->AddText(ImVec2((m0.x + m1.x - mSz.x) * 0.5f, cy - halfFont), s.track->muted ? kColTextBright : kColTextDim, "M");
-                dl->AddRectFilled(s0b, s1b, s.track->solo ? IM_COL32(218, 178, 42, 255) : IM_COL32(0, 0, 0, 0), 2.0f);
-                const ImVec2 sSz = ImGui::CalcTextSize("S");
-                dl->AddText(ImVec2((s0b.x + s1b.x - sSz.x) * 0.5f, cy - halfFont), s.track->solo ? IM_COL32(20, 20, 20, 255) : kColTextDim, "S");
-                micC = ImVec2(s1b.x + 14.0f, cy);
-                if (!DrawUiIcon(dl, state.assets, UiIcon::Mic, micC, 13.5f, kColTextDim)) {
-                    icons::DrawMicIcon(dl, micC, 5.8f, kColTextDim);
-                }
-            } else {
-                m0 = ImVec2(origin.x + 88.0f, s.y + 4.0f);
-                m1 = ImVec2(m0.x + 18.0f, m0.y + 16.0f);
-                s0b = ImVec2(m1.x + 3.0f, m0.y);
-                s1b = ImVec2(s0b.x + 18.0f, m1.y);
-                dl->AddRectFilled(m0, m1, s.track->muted ? IM_COL32(180, 62, 62, 255) : kColBgElevated, 2.0f);
-                dl->AddText(ImVec2(m0.x + 4.0f, m0.y + 0.5f), kColTextBright, "M");
-                dl->AddRectFilled(s0b, s1b, s.track->solo ? IM_COL32(218, 178, 42, 255) : kColBgElevated, 2.0f);
-                dl->AddText(ImVec2(s0b.x + 5.0f, s0b.y + 0.5f), s.track->solo ? IM_COL32(20, 20, 20, 255) : kColTextBright, "S");
-                micC = ImVec2(s1b.x + 14.0f, m0.y + 8.0f);
-                if (!DrawUiIcon(dl, state.assets, UiIcon::Mic, micC, 14.0f, kColTextDim)) {
-                    icons::DrawMicIcon(dl, micC, 6.2f, kColTextDim);
-                }
-                syC = ImVec2(micC.x + 18.0f, m0.y + 8.0f);
-                if (!DrawUiIcon(dl, state.assets, s.track->syncLock ? UiIcon::SyncLock : UiIcon::SyncLockOff, syC, 13.0f, s.track->syncLock ? IM_COL32_WHITE : kColTextMuted)) {
-                    icons::DrawSyncLock(dl, syC, 5.2f, kColTextDim, s.track->syncLock);
-                }
-
-                const std::string sub = s.track->displayName.empty() ? s.track->name : s.track->displayName;
-                dl->AddText(ImVec2(origin.x + 88.0f, s.y + 23.0f), kColText, sub.c_str());
-                if (s.h >= 54.0f) {
-                    if (!DrawUiIcon(dl, state.assets, UiIcon::KeyNav, ImVec2(origin.x + 114.0f, s.y + s.h - 12.0f), 12.0f, kColTextDim)) {
-                        dl->AddText(ImVec2(origin.x + 106.0f, s.y + s.h - 19.0f), kColTextDim, "<  \xe2\x97\x87  >");
-                    }
-                    icons::DrawDiamond(dl, ImVec2(origin.x + 94.0f, s.y + s.h - 12.0f), 3.6f, kColTextDim, false);
-                }
-            }
-
-            if (inCircle(syC, 8.0f)) ImGui::SetTooltip("Toggle Sync Lock");
-            if (inRect(m0, m1)) ImGui::SetTooltip("Mute Track");
-            if (inRect(s0b, s1b)) ImGui::SetTooltip("Solo Track");
-            if (inCircle(micC, 9.0f)) ImGui::SetTooltip("Voice-Over Record");
-
-            if (hovered && ImGui::IsMouseClicked(0) && mouse.x >= origin.x && mouse.x < paneX && mouse.y >= s.y && mouse.y <= s.y + s.h) {
-                if (std::fabs(mouse.y - (s.y + s.h)) <= 4.0f) {
-                    state.resizingTrack = true; state.resizeTrackType = s.track->type; state.resizeTrackIdx = s.trackIdx;
-                    state.resizeStartY = mouse.y; state.resizeOrigH = s.h;
-                } else if (std::hypot(mouse.x - lkC.x, mouse.y - lkC.y) <= 8.0f) {
-                    s.track->locked = !s.track->locked;
-                } else if (mouse.x >= sp0.x && mouse.x <= sp1.x) {
-                    const bool was = s.track->sourcePatch;
-                    for (auto& t : state.project.sequence.audioTracks) t.sourcePatch = false;
-                    s.track->sourcePatch = !was;
-                } else if (mouse.x >= tt0.x && mouse.x <= tt1.x) {
-                    s.track->targeted = !s.track->targeted;
-                } else if (std::hypot(mouse.x - syC.x, mouse.y - syC.y) <= 8.0f) {
-                    s.track->syncLock = !s.track->syncLock;
-                } else if (mouse.x >= m0.x && mouse.x <= m1.x && mouse.y >= m0.y && mouse.y <= m1.y) {
-                    s.track->muted = !s.track->muted; state.MarkAudioDirty();
-                } else if (mouse.x >= s0b.x && mouse.x <= s1b.x && mouse.y >= s0b.y && mouse.y <= s1b.y) {
-                    s.track->solo = !s.track->solo; state.MarkAudioDirty();
-                } else if (std::hypot(mouse.x - micC.x, mouse.y - micC.y) <= 9.0f) {
-                    state.voBannerText = "No microphone found";
-                    state.voBannerTimer = 3.0;
-                    state.SetToast("Voice-Over: No microphone found", 2.0, "Warning");
-                }
+            if (letter(121.0f, "M", tr.muted, IM_COL32(64, 170, 88, 255), "Mute Track")) { tr.muted = !tr.muted; state.MarkAudioDirty(); }
+            if (letter(145.0f, "S", tr.solo, IM_COL32(218, 178, 42, 255), "Solo Track")) { tr.solo = !tr.solo; state.MarkAudioDirty(); }
+            if (icon(169.0f, UiIcon::Mic, 16.0f, IM_COL32(120, 120, 120, 255), "Voice-Over Record")) {
+                state.voBannerText = "No microphone found";
+                state.voBannerTimer = 3.0;
+                state.SetToast("Voice-Over: No microphone found", 2.0, "Warning");
             }
         }
-        if (hovered && ImGui::IsMouseClicked(1) && mouse.x >= origin.x && mouse.x < paneX &&
-            mouse.y >= s.y && mouse.y <= s.y + s.h) {
-            ctxTrackIdx = s.trackIdx; ctxTrackType = s.track->type;
+        if (expanded) {
+            const std::string& sub = tr.displayName.empty() ? tr.name : tr.displayName;
+            DrawTextAt(dl, nullptr, kFontSmall, origin.x + Px(91.0f), cy + Px(20.0f), kColTextDim, sub.c_str());
+        }
+
+        if (onResizeEdge && ImGui::IsMouseClicked(0)) {
+            state.resizingTrack = true; state.resizeTrackType = tr.type; state.resizeTrackIdx = s.trackIdx;
+            state.resizeStartY = mouse.y; state.resizeOrigH = s.h;
+        }
+        if (inHeader && ImGui::IsMouseClicked(1)) {
+            ctxTrackIdx = s.trackIdx; ctxTrackType = tr.type;
             ImGui::OpenPopup("##TrackCtx");
         }
     }
@@ -528,34 +460,30 @@ void DrawTimelineView(AppState& state) {
         }
     }
 
-    dl->AddRectFilled(ImVec2(origin.x, vaDividerY), ImVec2(origin.x + totalW, vaDividerY + 2.0f), kColBgChrome);
+    dl->AddRectFilled(ImVec2(origin.x, vaDividerY), ImVec2(origin.x + totalW - Px(14.0f), vaDividerY + kDividerH), IM_COL32(45, 45, 45, 255));
 
-    // Fixed 28px Master "Mix" Track Row below last audio track
-    const float mixH = 28.0f;
-    if (curY + mixH <= tracksBotY + 4.0f) {
-        const float mixY0 = curY;
-        const float mixY1 = mixY0 + mixH;
-        const float mixCy = (mixY0 + mixY1) * 0.5f;
-        dl->AddRectFilled(ImVec2(origin.x, mixY0), ImVec2(paneX - 1.0f, mixY1), kColBgPanel);
-        dl->AddRectFilled(ImVec2(paneX, mixY0), ImVec2(origin.x + totalW - 12.0f, mixY1), kColBgCanvas);
-        dl->AddLine(ImVec2(origin.x, mixY1), ImVec2(origin.x + totalW, mixY1), kColBorder);
-        if (!DrawUiIcon(dl, state.assets, UiIcon::Lock, ImVec2(origin.x + 14.0f, mixCy), 12.0f, kColTextDim)) {
-            icons::DrawLock(dl, ImVec2(origin.x + 14.0f, mixCy), 5.2f, kColTextDim, false);
-        }
-        dl->AddText(ImVec2(origin.x + 30.0f, mixCy - ImGui::GetFontSize() * 0.5f), kColText, "Mix");
-        dl->AddText(ImVec2(origin.x + 88.0f, mixCy - ImGui::GetFontSize() * 0.5f), kColAccentBright, "0.0");
-        if (!DrawUiIcon(dl, state.assets, state.masterMuted ? UiIcon::AudioMute : UiIcon::AudioVol, ImVec2(paneX - 14.0f, mixCy), 13.0f, kColTextDim)) {
-            icons::DrawSpeaker(dl, ImVec2(paneX - 14.0f, mixCy), 5.2f, kColTextDim, state.masterMuted);
-        }
-        if (inCircle(ImVec2(paneX - 14.0f, mixCy), 10.0f)) {
+    // Master "Mix" row below the last audio track
+    if (curY < tracksBotY) {
+        const float mixCy = std::round(curY + mixH * 0.5f);
+        dl->AddRectFilled(ImVec2(origin.x + kInset, curY + mixH - 1.0f), ImVec2(paneRightX, curY + mixH), IM_COL32(38, 38, 38, 255));
+        DrawUiIcon(dl, state.assets, UiIcon::Unlock, ImVec2(origin.x + Px(51.0f), mixCy), Px(16.0f), kColIcon);
+        DrawTextAt(dl, nullptr, kFontSmall, origin.x + Px(65.0f), mixCy, kColTextDim, "Mix");
+        char mixDb[16];
+        std::snprintf(mixDb, sizeof(mixDb), "%.1f", state.masterVolumeDb);
+        DrawTextAt(dl, nullptr, kFontSmall, origin.x + Px(126.0f), mixCy, kColAccentBright, mixDb);
+        const ImVec2 mixC(origin.x + Px(194.0f), mixCy);
+        DrawUiIcon(dl, state.assets, UiIcon::MixCollapse, mixC, Px(12.0f), state.masterMuted ? kColMeterRed : kColIcon);
+        if (inCircle(mixC, Px(9.0f))) {
             ImGui::SetTooltip("Mute Master Audio");
             if (ImGui::IsMouseClicked(0)) state.masterMuted = !state.masterMuted;
         }
-        // Subtle centered 0.0 dB master volume line
-        dl->AddLine(ImVec2(paneX, mixCy), ImVec2(origin.x + totalW - 12.0f, mixCy), IM_COL32(94, 94, 98, 255), 1.0f);
     }
+    dl->PopClipRect();
 
-    if (ImGui::BeginPopup("##TrackCtx")) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
+    const bool trackCtxOpen = ImGui::BeginPopup("##TrackCtx");
+    ImGui::PopStyleVar();
+    if (trackCtxOpen) {
         if (ImGui::MenuItem("Add Video Track")) { state.history.PushSnapshot(state.project); AddTrack(state.project, TrackType::Video); }
         if (ImGui::MenuItem("Add Audio Track")) { state.history.PushSnapshot(state.project); AddTrack(state.project, TrackType::Audio); }
         ImGui::Separator();
@@ -586,26 +514,25 @@ void DrawTimelineView(AppState& state) {
             if (visX1 <= visX0) continue;
             const float w = x1 - x0;
             const float visW = visX1 - visX0;
-            const float y0 = s.y + 1.0f;
-            const float y1 = s.y + s.h - 1.0f;
+            const float y0 = s.y;
+            const float y1 = s.y + s.h;
+            const bool expanded = s.h >= kExpandedTrackH;
             const bool sel = (state.selectedClipIds.count(c.id) > 0);
             const bool isLinkedAudio = (!s.isVideo && c.IsLinked());
+            const bool isText = (s.isVideo && c.IsTextClip());
+            const float clipR = std::min(state.prefs.clipCornerRadius, visW * 0.4f);
 
             ImU32 bodyCol = c.disabled ? kColClipDisabled
-                                       : (s.isVideo ? (sel ? kColVideoClipSel : kColVideoClip)
-                                                    : (isLinkedAudio ? (sel ? kColAudioLinkedSl : kColAudioLinked)
-                                                                     : (sel ? kColAudioClipSel : kColAudioClip)));
-            dl->AddRectFilled(ImVec2(visX0, y0), ImVec2(visX1, y1), bodyCol, 1.5f);
-
-            // Subtle top rim highlight
-            if (s.isVideo && (y1 - y0) >= 18.0f) {
-                dl->AddLine(ImVec2(visX0 + 1.0f, y0 + 1.0f), ImVec2(visX1 - 1.0f, y0 + 1.0f), IM_COL32(255, 255, 255, 42), 1.0f);
-            }
+                                       : (isText ? (sel ? kColTextClipSel : kColTextClip)
+                                                 : (s.isVideo ? (sel ? kColVideoClipSel : kColVideoClip)
+                                                              : (isLinkedAudio ? (sel ? kColAudioLinkedSl : kColAudioLinked)
+                                                                               : (sel ? kColAudioClipSel : kColAudioClip))));
+            dl->AddRectFilled(ImVec2(visX0, y0), ImVec2(visX1, y1), bodyCol, clipR);
 
             // For unlinked audio-only clips (green SFX), give a crisp dark header band above waveform!
-            const float audioHdrH = (!s.isVideo && !isLinkedAudio && (y1 - y0) >= 34.0f) ? 15.0f : 0.0f;
+            const float audioHdrH = (!s.isVideo && !isLinkedAudio && expanded) ? 15.0f : 0.0f;
             if (audioHdrH > 0.0f) {
-                dl->AddRectFilled(ImVec2(visX0, y0), ImVec2(visX1, y0 + audioHdrH), kColAudioHeader, 1.5f, ImDrawFlags_RoundCornersTop);
+                dl->AddRectFilled(ImVec2(visX0, y0), ImVec2(visX1, y0 + audioHdrH), kColAudioHeader, clipR, ImDrawFlags_RoundCornersTop);
             }
 
             // Dynamic zoom-adaptive STEREO dual-channel waveform (strictly clamped to visible timeline pane)
@@ -628,11 +555,12 @@ void DrawTimelineView(AppState& state) {
                                            x0, x1, y0 + audioHdrH + 1.0f, y1 - 1.0f,
                                            state.timelineScrollTick, state.timelineSecPerPx, paneX, paneRightX, tickOriginX,
                                            isLinkedAudio ? kColWaveBlue : kColWaveGreen,
-                                           isLinkedAudio ? kColWaveSeamBlue : kColWaveSeamGreen);
+                                           isLinkedAudio ? kColWaveAxisL : IM_COL32(120, 176, 98, 255),
+                                           isLinkedAudio ? kColWaveAxisR : IM_COL32(86, 136, 70, 255));
                 }
             }
 
-            if (s.isVideo ? state.showClipKeyframes : state.showAudioKeyframes) {
+            if (expanded && (s.isVideo ? state.showClipKeyframes : state.showAudioKeyframes)) {
                 DrawClipRubberband(dl, c, s.isVideo, visX0, visX1, y0 + audioHdrH + 2.0f, y1 - 2.0f);
             }
 
@@ -668,36 +596,34 @@ void DrawTimelineView(AppState& state) {
                 }
             }
 
-            // Video clip: solid top 14px header strip + inset thumbnail underneath
-            const float videoHdrH = (s.isVideo && state.showVideoThumbnails && visW >= 54.0f && (y1 - y0) >= 24.0f) ? 14.0f : 0.0f;
-            if (videoHdrH > 0.0f) {
-                dl->AddRectFilled(ImVec2(visX0, y0), ImVec2(visX1, y0 + videoHdrH), kColVideoHeader, 1.5f, ImDrawFlags_RoundCornersTop);
+            // Video clip: name on the first line, poster frame flush left underneath
+            const float videoHdrH = (s.isVideo && (y1 - y0) >= 34.0f) ? Px(16.0f) : 0.0f;
+            if (videoHdrH > 0.0f && !isText && state.showVideoThumbnails && visW >= 54.0f) {
                 auto tit = state.thumbSrvs.find(c.assetId);
                 if (tit != state.thumbSrvs.end() && tit->second) {
-                    const float ty0 = y0 + videoHdrH + 1.0f;
+                    const float ty0 = y0 + videoHdrH;
                     const float ty1 = y1 - 1.0f;
-                    const float th = std::max(8.0f, ty1 - ty0);
-                    const float tw = std::min(visW - 4.0f, th * 1.777f);
-                    dl->AddImage(reinterpret_cast<ImTextureID>(tit->second.Get()),
-                                 ImVec2(visX0 + 2.0f, ty0), ImVec2(visX0 + 2.0f + tw, ty1));
+                    const float tw = std::min(visW - 2.0f, (ty1 - ty0) * 1.777f);
+                    dl->AddImage(reinterpret_cast<ImTextureID>(tit->second.Get()), ImVec2(std::round(visX0), ty0), ImVec2(std::round(visX0 + tw), ty1));
                 }
             }
 
             // Clip label (razor-clean contrast on video header strip and green audio headers)
-            if (visW >= 34.0f && ((s.isVideo && state.showVideoNames) || !isLinkedAudio)) {
-                float textX = visX0 + 5.0f;
+            if (visW >= 34.0f && ((s.isVideo && state.showVideoNames) || audioHdrH > 0.0f)) {
+                float textX = visX0 + Px(8.0f);
                 const float hdrTop = y0;
-                const float hdrH = (audioHdrH > 0.0f) ? audioHdrH : (videoHdrH > 0.0f ? videoHdrH : 18.0f);
+                const float hdrH = (audioHdrH > 0.0f) ? audioHdrH : (videoHdrH > 0.0f ? videoHdrH : (y1 - y0));
                 if (s.isVideo && state.showFxBadges && visW >= 54.0f && c.HasActiveEffects()) {
                     icons::DrawFxBadge(dl, ImVec2(visX0 + 3.0f, hdrTop + 1.0f), ImVec2(visX0 + 17.0f, hdrTop + 12.0f), true);
                     textX = visX0 + 21.0f;
                 }
                 dl->PushClipRect(ImVec2(textX, hdrTop), ImVec2(visX1 - 3.0f, hdrTop + hdrH), true);
-                std::string label = c.name + (s.isVideo && c.IsLinked() ? " [V]" : "");
+                std::string label = isText ? (std::string("T  ") + (c.text.text.empty() ? "Text" : c.text.text))
+                                           : (c.name + (s.isVideo && c.IsLinked() ? " [V]" : ""));
                 if (c.reverseSpeed) label += " [R]";
-                dl->AddText(ImVec2(textX, hdrTop + (hdrH > 15.0f ? 2.0f : -0.5f)), IM_COL32(244, 248, 255, 255), label.c_str());
+                DrawTextAt(dl, nullptr, kFontSmall, textX, hdrTop + hdrH * 0.5f, IM_COL32(224, 232, 240, 255), label.c_str());
                 dl->PopClipRect();
-            } else if (!s.isVideo && visW >= 42.0f && (y1 - y0) >= 20.0f) {
+            } else if (!s.isVideo && visW >= 42.0f && expanded) {
                 if (const MediaAsset* asset = state.project.FindAsset(c.assetId); asset && asset->audioStreamCount > 1) {
                     const std::string tag = "A" + std::to_string(c.audioStreamIndex + 1);
                     const ImVec2 tsz = ImGui::CalcTextSize(tag.c_str());
@@ -706,9 +632,8 @@ void DrawTimelineView(AppState& state) {
                 }
             }
 
-            dl->AddRect(ImVec2(visX0, y0), ImVec2(visX1, y1),
-                        sel ? IM_COL32(255, 255, 255, 250) : IM_COL32(10, 14, 20, 180),
-                        1.5f, 0, sel ? 1.5f : 1.0f);
+            if (sel) dl->AddRect(ImVec2(visX0, y0), ImVec2(visX1, y1), IM_COL32(236, 240, 244, 255), clipR);
+            else dl->AddRectFilled(ImVec2(visX1 - 1.0f, y0), ImVec2(visX1, y1), IM_COL32(8, 24, 40, 200)); // visible cut between adjacent clips
         }
     }
 
@@ -729,6 +654,8 @@ void DrawTimelineView(AppState& state) {
             }
         }
     }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 6.0f));
     if (ImGui::BeginPopup("##ClipCtx")) {
         if (Clip* cc = state.project.sequence.FindClipById(s_ctxClipId)) {
             if (ImGui::MenuItem("Speed/Duration...", "Ctrl+R")) OpenSpeedDurationModal(state, s_ctxClipId);
@@ -777,12 +704,13 @@ void DrawTimelineView(AppState& state) {
                 ImGui::EndMenu();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Copy", "Ctrl+C")) state.clipboard = CopyClips(state.project, { s_ctxClipId });
-            if (ImGui::MenuItem("Delete", "Del")) { state.history.PushSnapshot(state.project); DeleteClips(state.project, { s_ctxClipId }, state.linkedSelection); state.SelectSingleClip(0); state.MarkAudioDirty(); }
-            if (ImGui::MenuItem("Ripple Delete", "Shift+Del")) { state.history.PushSnapshot(state.project); RippleDeleteClips(state.project, { s_ctxClipId }, state.linkedSelection); state.SelectSingleClip(0); state.MarkAudioDirty(); }
+            if (ImGui::MenuItem("Copy", "Ctrl+C")) state.clipboard = CopyClips(state.project, { state.selectedClipIds.begin(), state.selectedClipIds.end() });
+            if (ImGui::MenuItem("Delete", "Del")) { state.history.PushSnapshot(state.project); DeleteClips(state.project, { state.selectedClipIds.begin(), state.selectedClipIds.end() }, state.linkedSelection); state.SelectSingleClip(0); state.MarkAudioDirty(); }
+            if (ImGui::MenuItem("Ripple Delete", "Shift+Del")) { state.history.PushSnapshot(state.project); RippleDeleteClips(state.project, { state.selectedClipIds.begin(), state.selectedClipIds.end() }, state.linkedSelection); state.SelectSingleClip(0); state.MarkAudioDirty(); }
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar(2);
 
     // Left-click tools interaction
     if (hovered && ImGui::IsMouseClicked(0) && mouse.x >= paneX && mouse.x <= paneRightX) {
@@ -809,12 +737,12 @@ void DrawTimelineView(AppState& state) {
             state.primarySelectedClipId = ids.empty() ? 0 : ids.front();
         } else {
             const TickTime clickT = XToTick(mouse.x, state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
-            Clip* hitClip = nullptr; bool hitIsVideo = true; float hitY0 = 0.0f, hitY1 = 0.0f; bool hitLeft = false, hitRight = false;
+            Clip* hitClip = nullptr; bool hitIsVideo = true; int hitTrackIdx = 0; float hitY0 = 0.0f, hitY1 = 0.0f; bool hitLeft = false, hitRight = false;
             for (const auto& s : slots) {
                 if (mouse.y < s.y || mouse.y > s.y + s.h || s.track->locked) continue;
                 const int idx = s.track->FindClipAt(clickT);
                 if (idx >= 0) {
-                    hitClip = &s.track->clips[idx]; hitIsVideo = s.isVideo; hitY0 = s.y + 2.0f; hitY1 = s.y + s.h - 2.0f;
+                    hitClip = &s.track->clips[idx]; hitIsVideo = s.isVideo; hitTrackIdx = s.trackIdx; hitY0 = s.y + 2.0f; hitY1 = s.y + s.h - 2.0f;
                     const float cx0 = TickToX(hitClip->timelineStart, state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
                     const float cx1 = TickToX(hitClip->TimelineEnd(), state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
                     if (std::fabs(mouse.x - cx0) <= kEdgeGrabPx) hitLeft = true;
@@ -823,24 +751,53 @@ void DrawTimelineView(AppState& state) {
                 }
             }
             if (hitClip) {
+                state.dragPendingSingleSelect = false;
+                const bool useLink = (state.linkedSelection && !io.KeyAlt);
                 if (io.KeyShift) {
-                    if (state.selectedClipIds.count(hitClip->id)) state.selectedClipIds.erase(hitClip->id);
-                    else state.selectedClipIds.insert(hitClip->id);
+                    const std::vector<EntityId> grp = useLink ? state.project.sequence.GetLinkedGroup(hitClip->id) : std::vector<EntityId>{ hitClip->id };
+                    const bool removing = (state.selectedClipIds.count(hitClip->id) > 0);
+                    for (EntityId gid : grp) {
+                        if (removing) state.selectedClipIds.erase(gid);
+                        else state.selectedClipIds.insert(gid);
+                    }
+                    state.primarySelectedClipId = removing ? (state.selectedClipIds.empty() ? 0 : *state.selectedClipIds.begin()) : hitClip->id;
+                } else if (state.selectedClipIds.count(hitClip->id) > 0 && state.selectedClipIds.size() > 1) {
+                    // Preserve multi-selection so dragging moves all selected clips together.
                     state.primarySelectedClipId = hitClip->id;
-                } else if (state.linkedSelection && !io.KeyAlt) state.SelectClipGroup(hitClip->id);
-                else state.SelectSingleClip(hitClip->id);
+                    state.dragPendingSingleSelect = true;
+                } else if (useLink) {
+                    state.SelectClipGroup(hitClip->id);
+                } else {
+                    state.SelectSingleClip(hitClip->id);
+                }
                 state.activeClipId = hitClip->id; state.dragOrigStart = hitClip->timelineStart; state.dragOrigEnd = hitClip->TimelineEnd();
                 state.dragOrigSourceIn = hitClip->sourceIn; state.dragGrabOffset = clickT - hitClip->timelineStart;
+                state.dragOrigTrackIdx = hitTrackIdx;
+                state.dragOrigTrackType = hitIsVideo ? TrackType::Video : TrackType::Audio;
+                state.dragLastAppliedDelta = 0;
+                state.dragLastVideoTrackDelta = 0;
+                state.dragLastAudioTrackDelta = 0;
                 state.dragSnapshotPushed = false; state.liveEditTooltip.clear();
                 state.dragMouseDownX = mouse.x; state.dragMouseDownY = mouse.y;
+                state.multiDragItems.clear();
+                for (EntityId sid : state.selectedClipIds) {
+                    Track* st = nullptr;
+                    if (Clip* sc = state.project.sequence.FindClipById(sid, &st); sc && st) {
+                        const auto& trList = (st->type == TrackType::Video) ? state.project.sequence.videoTracks : state.project.sequence.audioTracks;
+                        int sti = 0;
+                        for (size_t k = 0; k < trList.size(); ++k) { if (trList[k].id == st->id) { sti = static_cast<int>(k); break; } }
+                        state.multiDragItems.push_back({ sid, st->type, sti, sc->timelineStart });
+                    }
+                }
                 const float rbY = RubberbandY(*hitClip, hitIsVideo, hitY0, hitY1);
                 if (state.tool == ToolMode::Select && !hitLeft && !hitRight && state.showClipKeyframes &&
-                    hitClip->overlayMode != ClipOverlayMode::None && std::fabs(mouse.y - rbY) <= 4.0f) state.draggingRubberband = true;
+                    hitClip->overlayMode != ClipOverlayMode::None && (hitY1 - hitY0) >= kExpandedTrackH - 4.0f && std::fabs(mouse.y - rbY) <= 4.0f) state.draggingRubberband = true;
                 else if (state.tool == ToolMode::Slip) state.slippingClip = true;
                 else if (hitLeft || hitRight) { state.trimmingLeft = hitLeft; state.trimmingRight = hitRight; }
                 else state.draggingClip = true;
             } else {
                 if (!io.KeyShift) state.SelectSingleClip(0);
+                state.marqueeBaseSelection = io.KeyShift ? state.selectedClipIds : std::unordered_set<EntityId>{};
                 state.marqueeActive = true; state.marqueeStartX = state.marqueeCurX = mouse.x; state.marqueeStartY = state.marqueeCurY = mouse.y;
             }
         }
@@ -934,20 +891,41 @@ void DrawTimelineView(AppState& state) {
                         state.trimPreview.deltaTicks = isL ? (c->timelineStart - state.dragOrigStart) : (c->TimelineEnd() - state.dragOrigEnd);
                     }
                 } else if (state.draggingClip) {
-                    const TickTime st = snapFn(std::max<TickTime>(0, curT - state.dragGrabOffset));
-                    Track* curTr = nullptr;
-                    if (state.project.sequence.FindClipById(state.activeClipId, &curTr) && curTr) {
-                        int dstTrackIdx = -1;
-                        for (const auto& s : slots) { if (s.track->type == curTr->type && mouse.y >= s.y && mouse.y <= s.y + s.h) { dstTrackIdx = s.trackIdx; break; } }
-                        if (dstTrackIdx >= 0) MoveClipToTrack(state.project, state.activeClipId, st, dstTrackIdx, state.linkedSelection);
-                        else MoveClip(state.project, state.activeClipId, st, state.linkedSelection);
+                    const TickTime newAnchor = snapFn(std::max<TickTime>(0, curT - state.dragGrabOffset));
+                    const TickTime wantDelta = newAnchor - state.dragOrigStart;
+                    int wantTrackDelta = 0;
+                    for (const auto& s : slots) {
+                        if (s.track->type == state.dragOrigTrackType && mouse.y >= s.y && mouse.y <= s.y + s.h) {
+                            wantTrackDelta = s.trackIdx - state.dragOrigTrackIdx;
+                            break;
+                        }
+                    }
+                    const int wantVDelta = (state.dragOrigTrackType == TrackType::Video) ? wantTrackDelta : wantTrackDelta;
+                    const int wantADelta = (state.dragOrigTrackType == TrackType::Audio) ? wantTrackDelta : wantTrackDelta;
+                    const TickTime incTick = wantDelta - state.dragLastAppliedDelta;
+                    const int incV = wantVDelta - state.dragLastVideoTrackDelta;
+                    const int incA = wantADelta - state.dragLastAudioTrackDelta;
+                    if (incTick != 0 || incV != 0 || incA != 0) {
+                        std::vector<EntityId> moveIds(state.selectedClipIds.begin(), state.selectedClipIds.end());
+                        if (moveIds.empty()) moveIds.push_back(state.activeClipId);
+                        if (MoveClips(state.project, moveIds, incTick, incV, incA, state.linkedSelection && !io.KeyAlt)) {
+                            state.dragLastAppliedDelta += incTick;
+                            state.dragLastVideoTrackDelta += incV;
+                            state.dragLastAudioTrackDelta += incA;
+                        }
                     }
                 }
                 state.MarkAudioDirty();
             }
         } else {
+            if (state.dragPendingSingleSelect && !state.dragSnapshotPushed && state.activeClipId != 0) {
+                if (state.linkedSelection && !io.KeyAlt) state.SelectClipGroup(state.activeClipId);
+                else state.SelectSingleClip(state.activeClipId);
+            }
+            state.dragPendingSingleSelect = false;
             state.draggingClip = state.trimmingLeft = state.trimmingRight = state.slippingClip = state.draggingRubberband = false;
             state.activeClipId = 0; state.dragSnapshotPushed = false;
+            state.multiDragItems.clear();
             state.trimPreview.active = false;
         }
     }
@@ -962,13 +940,25 @@ void DrawTimelineView(AppState& state) {
             dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), kColSelectionEdge, 0.0f, 0, 1.0f);
             const TickTime t0 = XToTick(x0, state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
             const TickTime t1 = XToTick(x1, state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
-            state.selectedClipIds.clear();
+            state.selectedClipIds = state.marqueeBaseSelection;
+            const bool useLink = (state.linkedSelection && !io.KeyAlt);
             for (const auto& s : slots) {
                 if (s.y + s.h < y0 || s.y > y1) continue;
                 const auto [ib, ie] = s.track->FindVisibleRange(t0, t1);
-                for (size_t i = ib; i < ie; ++i) { state.selectedClipIds.insert(s.track->clips[i].id); state.primarySelectedClipId = s.track->clips[i].id; }
+                for (size_t i = ib; i < ie; ++i) {
+                    const EntityId cid = s.track->clips[i].id;
+                    if (useLink) {
+                        for (EntityId gid : state.project.sequence.GetLinkedGroup(cid)) state.selectedClipIds.insert(gid);
+                    } else {
+                        state.selectedClipIds.insert(cid);
+                    }
+                    state.primarySelectedClipId = cid;
+                }
             }
-        } else state.marqueeActive = false;
+        } else {
+            state.marqueeActive = false;
+            state.marqueeBaseSelection.clear();
+        }
     }
 
     if (state.snapActive) {
@@ -982,36 +972,40 @@ void DrawTimelineView(AppState& state) {
     dl->PopClipRect();
 
     // ---------- Top Ruler, 2px Yellow/Green Render Bar, Markers & Square-Top Blue Playhead ----------
-    dl->AddRectFilled(origin, ImVec2(paneX, tracksTopY), kColBgHeader);
-    dl->AddRectFilled(ImVec2(paneX, origin.y), ImVec2(origin.x + totalW, tracksTopY), kColBgHeader);
-    dl->AddLine(ImVec2(origin.x, tracksTopY), ImVec2(origin.x + totalW, tracksTopY), kColBorder);
+    dl->AddRectFilled(origin, ImVec2(origin.x + totalW, tracksTopY), kColBgHeader);
+    dl->AddRectFilled(ImVec2(origin.x + kInset, origin.y + Px(52.0f)), ImVec2(paneX, origin.y + Px(52.0f) + 1.0f), kColBorder);
 
-    // Top-left blue timecode + bottom-row monochrome toolbar icons
-    dl->AddText(ImVec2(origin.x + 12.0f, origin.y + 4.0f), kColAccentBright,
-                FormatTimecode(state.playhead, state.project.sequence.fps).c_str());
-    if (inRect(ImVec2(origin.x + 8.0f, origin.y + 2.0f), ImVec2(origin.x + 100.0f, origin.y + 20.0f))) {
+    // Blue timecode above the toolbar
+    DrawTextAt(dl, state.boldFont, kFontTc, origin.x + Px(17.0f), origin.y + Px(14.0f), kColAccentBright,
+               FormatTimecode(state.playhead, state.project.sequence.fps).c_str());
+    if (state.prefs.showTooltips && inRect(ImVec2(origin.x + Px(13.0f), origin.y + Px(3.0f)), ImVec2(origin.x + Px(100.0f), origin.y + Px(23.0f)))) {
         ImGui::SetTooltip("Playhead Position");
     }
 
-    auto tbIcon = [&](float ox, const char* tip, bool active, UiIcon pIcon, void (*fn)(ImDrawList*, ImVec2, float, ImU32)) -> bool {
-        const ImVec2 b0(origin.x + ox, origin.y + 22.0f);
-        const ImVec2 b1(b0.x + 20.0f, b0.y + 18.0f);
-        const bool inB = hovered && mouse.x >= b0.x && mouse.x <= b1.x && mouse.y >= b0.y && mouse.y <= b1.y;
-        if (inB) dl->AddRectFilled(b0, b1, kColBgHover, 2.5f);
-        const ImU32 tint = active ? kColAccentBright : (inB ? kColTextBright : kColText);
-        const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-        if (!DrawUiIcon(dl, state.assets, pIcon, c, 14.5f, tint)) {
-            fn(dl, c, 5.8f, tint);
-        }
-        if (inB && tip) ImGui::SetTooltip("%s", tip);
+    auto tbIcon = [&](int slot, const char* tip, bool active, UiIcon ic) -> bool {
+        const ImVec2 c(origin.x + Px(25.0f + 32.0f * static_cast<float>(slot)), origin.y + Px(37.0f));
+        const ImVec2 b0(c.x - Px(12.0f), c.y - Px(12.0f));
+        const ImVec2 b1(c.x + Px(12.0f), c.y + Px(12.0f));
+        const bool inB = inRect(b0, b1);
+        if (active) dl->AddRectFilled(b0, b1, inB ? IM_COL32(88, 88, 88, 255) : kColBtnActive, Px(4.0f));
+        else if (inB) dl->AddRectFilled(b0, b1, kColBgHover, Px(4.0f));
+        DrawUiIcon(dl, state.assets, ic, c, Px(16.0f), (active || inB) ? IM_COL32(222, 222, 222, 255) : kColIcon);
+        if (inB && tip && state.prefs.showTooltips) ImGui::SetTooltip("%s", tip);
         return inB && ImGui::IsMouseClicked(0);
     };
-    if (tbIcon(10.0f,  "Insert and Overwrite Sequences as Nests or Individual Clips", false, UiIcon::Insert, icons::DrawInsertIcon)) {}
-    if (tbIcon(36.0f,  "Snap in Timeline (S)", state.snapEnabled, UiIcon::Snap, icons::DrawMagnet)) state.snapEnabled = !state.snapEnabled;
-    if (tbIcon(62.0f,  "Linked Selection", state.linkedSelection, UiIcon::LinkedSelection, icons::DrawLink)) state.linkedSelection = !state.linkedSelection;
-    if (tbIcon(88.0f,  "Add Marker (M)", false, UiIcon::AddMarker, icons::DrawMarker)) { state.history.PushSnapshot(state.project); AddOrToggleMarker(state.project, state.playhead); }
-    if (tbIcon(114.0f, "Timeline Display Settings", false, UiIcon::Wrench, icons::DrawWrench)) ImGui::OpenPopup("##TlDisplayMenu");
+    static bool s_insertAsNest = true;
+    if (tbIcon(0, "Insert and Overwrite Sequences as Nests or Individual Clips", s_insertAsNest, UiIcon::NestSequence)) s_insertAsNest = !s_insertAsNest;
+    if (tbIcon(1, "Snap in Timeline (S)", state.snapEnabled, UiIcon::Snap)) state.snapEnabled = !state.snapEnabled;
+    if (tbIcon(2, "Linked Selection", state.linkedSelection, UiIcon::LinkedSelection)) state.linkedSelection = !state.linkedSelection;
+    if (tbIcon(3, "Caption Track Options", false, UiIcon::CaptionTracks)) state.SetToast("Caption tracks aren't available in Kinetik yet", 2.0);
+    if (tbIcon(4, "Add Marker (M)", false, UiIcon::AddMarker)) { state.history.PushSnapshot(state.project); AddOrToggleMarker(state.project, state.playhead); }
+    if (tbIcon(5, "Timeline Display Settings", false, UiIcon::Wrench) || state.openTimelinePanelMenu) {
+        state.openTimelinePanelMenu = false;
+        ImGui::OpenPopup("##TlDisplayMenu");
+    }
 
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 6.0f));
     if (ImGui::BeginPopup("##TlDisplayMenu")) {
         ImGui::MenuItem("Show Video Thumbnails", nullptr, &state.showVideoThumbnails);
         ImGui::MenuItem("Show Video Keyframes", nullptr, &state.showClipKeyframes);
@@ -1024,38 +1018,41 @@ void DrawTimelineView(AppState& state) {
         ImGui::MenuItem("Composite Preview During Trim", nullptr, &state.compositePreviewDuringTrim);
         ImGui::Separator();
         if (ImGui::MenuItem("Minimize All Tracks")) {
-            for (auto& t : state.project.sequence.videoTracks) t.heightPx = 26.0f;
-            for (auto& t : state.project.sequence.audioTracks) t.heightPx = 28.0f;
+            for (auto& t : state.project.sequence.videoTracks) t.heightPx = 40.0f;
+            for (auto& t : state.project.sequence.audioTracks) t.heightPx = 40.0f;
         }
         if (ImGui::MenuItem("Expand All Tracks")) {
-            for (auto& t : state.project.sequence.videoTracks) t.heightPx = 42.0f;
+            for (auto& t : state.project.sequence.videoTracks) t.heightPx = 68.0f;
             for (auto& t : state.project.sequence.audioTracks) t.heightPx = 68.0f;
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar(2);
 
     // Adaptive major + dense minor ruler ticks (ticks sit ABOVE the 2px flush yellow render bar)
-    const double rawStepSec = std::max(0.05, state.timelineSecPerPx * 92.0);
+    const double rawStepSec = std::max(0.05, state.timelineSecPerPx * Px(72.0f));
     const double choices[] = { 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1200.0, 1800.0, 3600.0 };
     double majorSec = 3600.0;
     for (double cs : choices) { if (cs >= rawStepSec) { majorSec = cs; break; } }
     while (majorSec < rawStepSec && majorSec < 86400.0) majorSec *= 2.0;
     const double startSec = std::floor(TicksToSeconds(visStart) / majorSec) * majorSec;
     const double endSec = TicksToSeconds(visEnd) + majorSec;
+    const float majorPx = static_cast<float>(majorSec / state.timelineSecPerPx);
+    int minorDiv = 5;
+    for (int d : { 20, 15, 10 }) { if (majorPx / static_cast<float>(d) >= 5.0f) { minorDiv = d; break; } }
+    const float tickBot = tracksTopY - Px(3.0f);
     dl->PushClipRect(ImVec2(paneX, origin.y), ImVec2(paneRightX, tracksTopY), true);
     int rulerGuard = 0;
     for (double s = startSec; s <= endSec && rulerGuard < 2000; s += majorSec, ++rulerGuard) {
         const float tx = TickToX(SecondsToTicks(s), state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
-        if (tx >= paneX && tx <= paneRightX) {
-            dl->AddLine(ImVec2(tx, tracksTopY - 14.0f), ImVec2(tx, tracksTopY - 2.0f), kColTextBright);
-            dl->AddText(ImVec2(tx + 3.0f, origin.y + 8.0f), kColTextDim, FormatTimecode(SecondsToTicks(s), state.project.sequence.fps).c_str());
+        if (tx >= paneX - Px(40.0f) && tx <= paneRightX + Px(40.0f)) {
+            const float rx = std::floor(tx);
+            dl->AddRectFilled(ImVec2(rx, tickBot - Px(11.0f)), ImVec2(rx + 1.0f, tickBot), IM_COL32(150, 150, 150, 255));
+            DrawTextAt(dl, nullptr, kFontSmall, tx, origin.y + Px(33.0f), kColTextDim, FormatTimecode(SecondsToTicks(s), state.project.sequence.fps).c_str(), 0.5f);
         }
-        for (int m = 1; m < 10; ++m) {
-            const float mx = TickToX(SecondsToTicks(s + majorSec * m / 10.0), state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
-            if (mx >= paneX && mx <= paneRightX) {
-                const float th = (m == 5) ? 8.0f : 4.5f;
-                dl->AddLine(ImVec2(mx, tracksTopY - 2.0f - th), ImVec2(mx, tracksTopY - 2.0f), kColTextDim);
-            }
+        for (int m = 1; m < minorDiv; ++m) {
+            const float mx = std::floor(tx + majorPx * static_cast<float>(m) / static_cast<float>(minorDiv));
+            if (mx >= paneX && mx <= paneRightX) dl->AddRectFilled(ImVec2(mx, tickBot - Px(5.0f)), ImVec2(mx + 1.0f, tickBot), IM_COL32(138, 138, 138, 255));
         }
     }
 
@@ -1076,38 +1073,55 @@ void DrawTimelineView(AppState& state) {
     }
     dl->PopClipRect();
 
-    // Unified 11x16px pentagon/shield playhead cap + stem sharing exact phX (never separates)
+    // Unified pentagon/shield playhead cap + stem sharing exact phX (never separates)
     const float phX = TickToX(state.playhead, state.timelineScrollTick, state.timelineSecPerPx, tickOriginX);
     if (phX >= paneX - 6.0f && phX <= paneRightX + 6.0f) {
         dl->PushClipRect(ImVec2(paneX, origin.y), ImVec2(paneRightX, tracksBotY), true);
-        dl->AddLine(ImVec2(phX, tracksTopY - 2.0f), ImVec2(phX, tracksBotY), kColPlayhead, 1.5f);
-        ImVec2 phCap[5] = {
-            { phX - 5.5f, tracksTopY - 17.0f }, { phX + 5.5f, tracksTopY - 17.0f },
-            { phX + 5.5f, tracksTopY - 7.0f },  { phX, tracksTopY - 1.0f },
-            { phX - 5.5f, tracksTopY - 7.0f },
+        const float px = std::floor(phX);
+        const float capT = tracksTopY - Px(14.0f);
+        dl->AddRectFilled(ImVec2(px, tracksTopY - Px(3.0f)), ImVec2(px + 1.0f, tracksBotY), IM_COL32(60, 141, 219, 255));
+        const float cxp = px + 0.5f;
+        const ImVec2 phCap[7] = {
+            { cxp - Px(6.0f), capT }, { cxp + Px(6.0f), capT }, { cxp + Px(6.0f), capT + Px(6.0f) },
+            { cxp + Px(3.0f), capT + Px(11.0f) }, { cxp, capT + Px(13.0f) },
+            { cxp - Px(3.0f), capT + Px(11.0f) }, { cxp - Px(6.0f), capT + Px(6.0f) },
         };
-        dl->AddConvexPolyFilled(phCap, 5, kColPlayhead);
-        dl->AddPolyline(phCap, 5, IM_COL32(115, 185, 255, 200), ImDrawFlags_Closed, 1.0f);
+        dl->AddConvexPolyFilled(phCap, 7, kColPlayhead);
         dl->PopClipRect();
     }
 
-    // Two vertical hollow-circle scrollbars (12px wide: Video zone + Audio zone)
-    const float sbX = origin.x + totalW - 12.0f;
-    const float sbCx = sbX + 6.0f;
-    dl->AddRectFilled(ImVec2(sbX, tracksTopY), ImVec2(origin.x + totalW, tracksBotY), IM_COL32(20, 20, 22, 255));
-    dl->AddLine(ImVec2(sbX, tracksTopY), ImVec2(sbX, tracksBotY), kColBorder);
-    auto drawVScroll = [&](float y0, float y1) {
+    // Two vertical hollow-circle scrollbars (16px wide: Video zone + Audio zone)
+    const float sbX = origin.x + totalW - kVScrollW;
+    const float sbCx = std::round(origin.x + totalW - Px(22.0f));
+    static int s_vScrollDrag = 0;
+    static float s_vScrollStartY = 0.0f;
+    static float s_vScrollOrig = 0.0f;
+    auto drawVScroll = [&](float y0, float y1, int zoneId) {
         if (y1 - y0 < 28.0f) return;
-        const float ty0 = y0 + 8.0f;
-        const float ty1 = y1 - 8.0f;
-        dl->AddRectFilled(ImVec2(sbCx - 2.5f, ty0), ImVec2(sbCx + 2.5f, ty1), IM_COL32(58, 58, 62, 255), 2.5f);
-        dl->AddCircleFilled(ImVec2(sbCx, ty0), 4.0f, IM_COL32(28, 28, 30, 255), 10);
-        dl->AddCircle(ImVec2(sbCx, ty0), 4.0f, IM_COL32(158, 158, 162, 255), 10, 1.2f);
-        dl->AddCircleFilled(ImVec2(sbCx, ty1), 4.0f, IM_COL32(28, 28, 30, 255), 10);
-        dl->AddCircle(ImVec2(sbCx, ty1), 4.0f, IM_COL32(158, 158, 162, 255), 10, 1.2f);
+        const float ty0 = y0 + Px(zoneId == 1 ? 15.0f : 8.0f);
+        const float ty1 = y1 - Px(zoneId == 1 ? 12.0f : 15.0f);
+        const bool hovZone = ImGui::IsMouseHoveringRect(ImVec2(sbX, y0), ImVec2(origin.x + totalW, y1));
+        if (hovZone && ImGui::IsMouseClicked(0)) {
+            s_vScrollDrag = zoneId;
+            s_vScrollStartY = mouse.y;
+            s_vScrollOrig = state.timelineScrollY;
+        }
+        const bool act = (s_vScrollDrag == zoneId);
+        dl->AddRectFilled(ImVec2(sbCx - 6.0f, y0 + Px(3.0f)), ImVec2(sbCx + 6.0f, y1 - Px(3.0f)), kColRailGroove);
+        dl->AddRectFilled(ImVec2(sbCx - 6.0f, ty0), ImVec2(sbCx + 6.0f, ty1), (act || hovZone) ? IM_COL32(92, 92, 92, 255) : kColRailThumb);
+        icons::DrawRailHandle(dl, ImVec2(sbCx, ty0), act || hovZone);
+        icons::DrawRailHandle(dl, ImVec2(sbCx, ty1), act || hovZone);
     };
-    drawVScroll(tracksTopY, vaDividerY);
-    drawVScroll(vaDividerY + 2.0f, tracksBotY);
+    const float splitY = std::clamp(vaDividerY, tracksTopY, tracksBotY);
+    drawVScroll(tracksTopY, splitY, 1);
+    drawVScroll(std::min(splitY + kDividerH, tracksBotY), tracksBotY, 2);
+    if (s_vScrollDrag != 0) {
+        if (ImGui::IsMouseDown(0)) {
+            state.timelineScrollY = std::max(0.0f, s_vScrollOrig + (mouse.y - s_vScrollStartY) * 1.5f);
+        } else {
+            s_vScrollDrag = 0;
+        }
+    }
 
     // Floating red Voice-Over status banner
     if (state.voBannerTimer > 0.0 && !state.voBannerText.empty()) {
@@ -1124,16 +1138,13 @@ void DrawTimelineView(AppState& state) {
         dl->AddText(ImVec2(bp0.x + 28.0f, bp0.y + (bh - tSz.y) * 0.5f), IM_COL32_WHITE, state.voBannerText.c_str());
     }
 
-    if (ImGui::IsWindowFocused()) {
-        icons::DrawFocusBorder(dl, origin, ImVec2(origin.x + totalW, origin.y + totalH));
-    }
 
-    dl->AddLine(ImVec2(paneX, origin.y), ImVec2(paneX, tracksBotY), kColBorder);
+    dl->AddRectFilled(ImVec2(paneX - 1.0f, origin.y + Px(52.0f)), ImVec2(paneX, tracksBotY), IM_COL32(49, 49, 49, 255));
 
     // Bottom zoom/scroll rail
-    dl->AddRectFilled(ImVec2(origin.x, tracksBotY), ImVec2(paneX, origin.y + totalH), kColBgHeader);
+    dl->AddRectFilled(ImVec2(origin.x, tracksBotY), ImVec2(origin.x + totalW, origin.y + totalH), kColBgHeader);
     icons::DrawZoomScrollRail(
-        "tlRail", dl, ImVec2(paneX, tracksBotY), viewPaneW, kBottomRailH,
+        "tlRail", dl, ImVec2(origin.x + Px(12.0f), tracksBotY), totalW - Px(34.0f), kBottomRailH,
         std::max<TickTime>(kTicksPerSecond * 15, state.project.sequence.Duration() + kTicksPerSecond * 3),
         state.timelineScrollTick, state.timelineSecPerPx, viewPaneW, maxSecPerPx,
         state.tlRailDragMode, state.tlRailDragStartX, state.tlRailOrigScroll, state.tlRailOrigSecPerPx,

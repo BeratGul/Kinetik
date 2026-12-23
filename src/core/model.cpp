@@ -45,6 +45,7 @@ double Clip::InstantSpeedRate(TickTime seqTick) const {
 }
 
 bool Clip::HasActiveEffects() const noexcept {
+    if (text.enabled) return true;
     if (colorGrade.enabled || blur.enabled || crop.enabled) return true;
     if (audio.lowpassEnabled || audio.highpassEnabled) return true;
     if (audio.timeRemapEnabled || transform.timeRemapEnabled || reverseSpeed) return true;
@@ -249,15 +250,15 @@ Project::Project() {
     };
     sequence.name = "Sequence 01";
     sequence.videoTracks = {
-        makeTrack(TrackType::Video, "V1", "Video 1", 28.0f, true),
-        makeTrack(TrackType::Video, "V2", "Video 2", 26.0f, false),
-        makeTrack(TrackType::Video, "V3", "Video 3", 26.0f, false),
+        makeTrack(TrackType::Video, "V1", "Video 1", 40.0f, true),
+        makeTrack(TrackType::Video, "V2", "Video 2", 40.0f, false),
+        makeTrack(TrackType::Video, "V3", "Video 3", 40.0f, false),
     };
     sequence.audioTracks = {
-        makeTrack(TrackType::Audio, "A1", "Audio 1", 28.0f, true),
-        makeTrack(TrackType::Audio, "A2", "Audio 2", 28.0f, false),
-        makeTrack(TrackType::Audio, "A3", "Audio 3", 28.0f, false),
-        makeTrack(TrackType::Audio, "A4", "Audio 4", 28.0f, false),
+        makeTrack(TrackType::Audio, "A1", "Audio 1", 40.0f, true),
+        makeTrack(TrackType::Audio, "A2", "Audio 2", 40.0f, false),
+        makeTrack(TrackType::Audio, "A3", "Audio 3", 40.0f, false),
+        makeTrack(TrackType::Audio, "A4", "Audio 4", 40.0f, false),
     };
     for (auto& at : sequence.audioTracks) at.targeted = true;
 }

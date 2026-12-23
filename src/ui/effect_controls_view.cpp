@@ -19,28 +19,28 @@ constexpr float kSectionH    = 21.0f;
 constexpr float kRulerH      = 22.0f;
 constexpr float kClipBarH    = 16.0f;
 constexpr float kHeaderTopH  = kRulerH + kClipBarH;
-constexpr float kScrollRailH = 16.0f;
+constexpr float kScrollRailH = 18.0f;
 constexpr float kFooterH     = 26.0f;
 constexpr float kValGraphH   = 62.0f;
 constexpr float kVelGraphH   = 54.0f;
 
-// Effect Controls color tokens
-constexpr ImU32 kEcBgPanel    = IM_COL32(28, 28, 30, 255);    // #1C1C1E
-constexpr ImU32 kEcBgSection  = IM_COL32(35, 35, 37, 255);    // #232325
-constexpr ImU32 kEcBgGroup    = IM_COL32(28, 28, 30, 255);    // #1C1C1E
-constexpr ImU32 kEcBgHeader   = IM_COL32(26, 26, 28, 255);    // #1A1A1C
-constexpr ImU32 kEcBgFooter   = IM_COL32(26, 26, 28, 255);    // #1A1A1C
-constexpr ImU32 kEcBgTimeline = IM_COL32(24, 24, 26, 255);    // #18181A
-constexpr ImU32 kEcHairline   = IM_COL32(42, 42, 45, 255);    // #2A2A2D
-constexpr ImU32 kEcBorder     = IM_COL32(54, 54, 58, 255);    // #36363A
-constexpr ImU32 kEcText       = IM_COL32(228, 228, 232, 255); // #E4E4E8
-constexpr ImU32 kEcTextDim    = IM_COL32(184, 184, 190, 255); // #B8B8BE
-constexpr ImU32 kEcTextDis    = IM_COL32(108, 108, 114, 255); // #6C6C72
-constexpr ImU32 kEcBlue       = IM_COL32(55, 141, 240, 255);  // #378DF0
-constexpr ImU32 kEcIconNorm   = IM_COL32(208, 208, 214, 255); // crisp light icon
-constexpr ImU32 kEcIconBright = IM_COL32(248, 248, 252, 255);
-constexpr ImU32 kEcIconDis    = IM_COL32(95, 95, 100, 255);   // #5F5F64
-constexpr ImU32 kEcClipBar    = IM_COL32(16, 78, 124, 255);   // #104E7C
+// Inspector color tokens
+constexpr ImU32 kEcBgPanel    = IM_COL32(27, 27, 27, 255); // #1B1B1B
+constexpr ImU32 kEcBgSection  = IM_COL32(35, 35, 35, 255); // #232323
+constexpr ImU32 kEcBgGroup    = IM_COL32(27, 27, 27, 255); // #1B1B1B
+constexpr ImU32 kEcBgHeader   = IM_COL32(27, 27, 27, 255); // #1B1B1B
+constexpr ImU32 kEcBgFooter   = IM_COL32(27, 27, 27, 255); // #1B1B1B
+constexpr ImU32 kEcBgTimeline = IM_COL32(24, 24, 24, 255); // #181818
+constexpr ImU32 kEcHairline   = IM_COL32(42, 42, 42, 255); // #2A2A2A
+constexpr ImU32 kEcBorder     = IM_COL32(44, 44, 44, 255); // #2C2C2C
+constexpr ImU32 kEcText       = IM_COL32(208, 208, 208, 255); // #D0D0D0
+constexpr ImU32 kEcTextDim    = IM_COL32(176, 176, 176, 255); // #B0B0B0
+constexpr ImU32 kEcTextDis    = IM_COL32(110, 110, 110, 255); // #6E6E6E
+constexpr ImU32 kEcBlue       = IM_COL32(61, 150, 245, 255); // #3D96F5
+constexpr ImU32 kEcIconNorm   = IM_COL32(176, 176, 176, 255); // #B0B0B0
+constexpr ImU32 kEcIconBright = IM_COL32(228, 228, 228, 255); // #E4E4E4
+constexpr ImU32 kEcIconDis    = IM_COL32(96, 96, 96, 255); // #606060
+constexpr ImU32 kEcClipBar    = IM_COL32(0, 66, 117, 255); // #004275
 constexpr ImU32 kEcClipBarTop = kColToolBlue;                 // #066CE7
 
 struct EcRowRef {
@@ -521,8 +521,7 @@ void DrawSingleParamRow(
 void DrawEffectControlsView(AppState& state) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     static bool s_ecVisible = true;
-    const std::string ecTitle = std::string("  Effect Controls") + (s_ecVisible ? "      " : "  ") + "###EffectControls";
-    s_ecVisible = ImGui::Begin(ecTitle.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
+    s_ecVisible = ImGui::Begin("Effect Controls###Inspector", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
     if (!s_ecVisible) {
         ImGui::End();
         ImGui::PopStyleVar();
@@ -585,9 +584,6 @@ void DrawEffectControlsView(AppState& state) {
             icons::DrawSplitViewIcon(topDl, ImVec2(h0.x + leftW - 14.0f, h0.y + 18.0f), 5.6f, kEcIconNorm);
         }
         drawFooter();
-        if (ImGui::IsWindowFocused()) {
-            icons::DrawFocusBorder(topDl, h0, ImVec2(h0.x + fullW, h0.y + fullH));
-        }
         ImGui::End();
         ImGui::PopStyleVar();
         return;
@@ -701,6 +697,94 @@ void DrawEffectControlsView(AppState& state) {
 
     if (showVideo) {
         if (DrawSectionBar(state.assets, "Video", &state.ecVideoSectionOpen, false, leftW, rows)) {
+            if (clip->IsTextClip()) {
+                static bool s_ecTextOpen = true;
+                DrawGroupHeader(state.assets, "Text", &s_ecTextOpen, leftW, rows, nullptr, [&]() {
+                    state.history.PushSnapshot(state.project);
+                    clip->text = TextParams{};
+                    clip->text.enabled = true;
+                });
+                if (s_ecTextOpen) {
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.086f, 0.086f, 0.090f, 1.0f));
+                    ImGui::Indent(10.0f);
+
+                    char textBuf[1024]{};
+                    std::snprintf(textBuf, sizeof(textBuf), "%s", clip->text.text.c_str());
+                    ImGui::SetNextItemWidth(leftW - 24.0f);
+                    if (ImGui::InputTextMultiline("##txtContent", textBuf, sizeof(textBuf), ImVec2(leftW - 24.0f, 54.0f))) {
+                        clip->text.text = textBuf;
+                        clip->name = clip->text.text.empty() ? "Text" : clip->text.text;
+                    }
+
+                    static const char* kFonts[] = { "Segoe UI", "Arial", "Bahnschrift", "Calibri", "Consolas", "Georgia", "Impact", "Trebuchet MS", "Verdana" };
+                    int fontIdx = 0;
+                    for (int fi = 0; fi < 9; ++fi) {
+                        if (clip->text.fontFamily == kFonts[fi]) { fontIdx = fi; break; }
+                    }
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("Font"); ImGui::SameLine(58.0f);
+                    if (icons::DrawStudioCombo("##txtFont", &fontIdx, kFonts, 9, leftW - 76.0f)) {
+                        state.history.PushSnapshot(state.project);
+                        clip->text.fontFamily = kFonts[fontIdx];
+                    }
+
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("Size"); ImGui::SameLine(58.0f);
+                    ImGui::SetNextItemWidth(leftW - 76.0f);
+                    ImGui::DragFloat("##txtSize", &clip->text.fontSize, 1.0f, 12.0f, 320.0f, "%.0f px");
+
+                    ImGui::Checkbox("Bold", &clip->text.bold);
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Italic", &clip->text.italic);
+
+                    static const char* kAligns[] = { "Left", "Center", "Right" };
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("Align"); ImGui::SameLine(58.0f);
+                    icons::DrawStudioCombo("##txtAlign", &clip->text.alignment, kAligns, 3, leftW - 76.0f);
+
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("Fill"); ImGui::SameLine(58.0f);
+                    ImGui::ColorEdit4("##txtFill", clip->text.color, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaPreviewHalf);
+
+                    ImGui::Checkbox("Stroke", &clip->text.strokeEnabled);
+                    if (clip->text.strokeEnabled) {
+                        ImGui::SameLine();
+                        ImGui::ColorEdit4("##txtStrCol", clip->text.strokeColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaPreviewHalf);
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(leftW - 150.0f);
+                        ImGui::DragFloat("##txtStrW", &clip->text.strokeWidth, 0.25f, 0.5f, 32.0f, "%.1f");
+                    }
+
+                    ImGui::Checkbox("Shadow", &clip->text.shadowEnabled);
+                    if (clip->text.shadowEnabled) {
+                        ImGui::SameLine();
+                        ImGui::ColorEdit4("##txtShCol", clip->text.shadowColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaPreviewHalf);
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(52.0f);
+                        ImGui::DragFloat("##txtShX", &clip->text.shadowOffsetX, 0.5f, -40.0f, 40.0f, "X:%.0f");
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(52.0f);
+                        ImGui::DragFloat("##txtShY", &clip->text.shadowOffsetY, 0.5f, -40.0f, 40.0f, "Y:%.0f");
+                    }
+
+                    ImGui::Checkbox("Background", &clip->text.bgEnabled);
+                    if (clip->text.bgEnabled) {
+                        ImGui::SameLine();
+                        ImGui::ColorEdit4("##txtBgCol", clip->text.bgColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaPreviewHalf);
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(leftW - 170.0f);
+                        ImGui::DragFloat("##txtBgPad", &clip->text.bgPadding, 0.5f, 0.0f, 80.0f, "Pad:%.0f");
+                    }
+
+                    ImGui::Unindent(10.0f);
+                    ImGui::PopStyleColor();
+                    ImGui::PopStyleVar(2);
+                    ImGui::Spacing();
+                }
+            }
+
             // Unassigned Masks row
             {
                 const ImVec2 um0 = ImGui::GetCursorScreenPos();
@@ -1251,9 +1335,6 @@ void DrawEffectControlsView(AppState& state) {
 
     drawFooter();
 
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
-        icons::DrawFocusBorder(topDl, h0, ImVec2(h0.x + fullW, h0.y + fullH));
-    }
 
     ImGui::End();
     ImGui::PopStyleVar();

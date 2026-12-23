@@ -49,6 +49,19 @@ bool DeleteClips(Project& project, const std::vector<EntityId>& clipIds, bool in
 bool RippleDeleteClips(Project& project, const std::vector<EntityId>& clipIds, bool includeLinked = true);
 bool MoveClip(Project& project, EntityId clipId, TickTime newStart, bool moveLinked = true);
 bool MoveClipToTrack(Project& project, EntityId clipId, TickTime newStart, int targetTrackIdx, bool moveLinked = true);
+bool MoveClips(
+    Project& project,
+    const std::vector<EntityId>& clipIds,
+    TickTime deltaTicks,
+    int videoTrackDelta,
+    int audioTrackDelta,
+    bool includeLinked = true);
+EntityId AddTextClip(
+    Project& project,
+    TickTime atTick,
+    const std::string& initialText = "New Text",
+    int preferredVideoTrack = -1,
+    TickTime durationTicks = 5 * kTicksPerSecond);
 bool TrimClipLeft(Project& project, EntityId clipId, TickTime newTimelineStart, bool trimLinked = true);
 bool TrimClipRight(Project& project, EntityId clipId, TickTime newTimelineEnd, bool trimLinked = true);
 bool RazorCutAt(Project& project, TickTime cutTick, const std::vector<EntityId>& filterClipIds = {});

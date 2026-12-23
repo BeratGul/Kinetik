@@ -4,6 +4,7 @@
 #include "core/keybindings.h"
 #include "core/keyframes.h"
 #include "core/model.h"
+#include "core/preferences.h"
 #include "media/audio_engine.h"
 #include "media/exporter.h"
 #include "media/media_decoder.h"
@@ -38,6 +39,7 @@ enum class ToolMode : uint8_t {
     Slip = 6,               // Y
     Hand = 7,               // H
     Zoom = 8,               // Z
+    Type = 9,               // T
 };
 
 struct ActiveGraphState {
@@ -66,6 +68,10 @@ struct AppState {
     CommandHistory history;
     ShortcutMap shortcuts;
     std::string shortcutsFilePath;
+    Preferences prefs;
+    std::string prefsFilePath;
+    bool showPreferencesModal = false;
+    double autoSaveAccumSec = 0.0;
     AudioEngine audioEngine;
     VideoDecoderPool decoderPool{ 192 };
 
@@ -95,6 +101,12 @@ struct AppState {
     // UI icons & fonts
     UiAssets assets;
     ImFont* boldFont = nullptr;
+    ImFont* menuFont = nullptr;
+    bool requestToggleFullscreen = false;
+    size_t savedUndoDepth = 0; // undo depth at last save/open; differs => unsaved edits
+    bool timelineClosed = false; // Timeline tab closed; double-click the sequence in Project to reopen
+    ToolMode rippleGroupTool = ToolMode::RippleEdit; // last tool picked from each flyout group
+    ToolMode handGroupTool = ToolMode::Hand;
     bool showVideoThumbnails = true;
     bool showVideoNames = true;
     bool showAudioWaveforms = true;
@@ -102,12 +114,14 @@ struct AppState {
     bool compositePreviewDuringTrim = true;
     bool showFxBadges = true;
     bool sequenceActive = false;
-    bool projectShowPreviewArea = false;
+    bool projectShowPreviewArea = true;
     bool projectShowThumbnails = true;
     bool projectHoverScrub = true;
     bool projectFreeformView = false;
     float projectThumbScale = 0.0f;
     bool openProjectPanelMenu = false;
+    bool openTimelinePanelMenu = false;
+    bool openProgramPanelMenu = false;
 
     // Voice-over banner
     std::string voBannerText;
@@ -134,7 +148,9 @@ struct AppState {
     int droppedFrameCount = 0;
     int64_t lastPlayedSeqFrame = -1;
     double droppedFrameFlashTimer = 0.0;
-    std::vector<int> progTransportButtons = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    std::vector<int> progTransportButtons = { 11, 2, 3, 4, 5, 6, 12 };
+    bool HasUnsavedChanges() const { return history.undoStack.size() != savedUndoDepth; }
+
     int workspaceTab = 1; // 0=Import, 1=Edit, 2=Export
 
     // Meter peak-hold state (UI thread only)
@@ -192,11 +208,26 @@ struct AppState {
     TickTime dragOrigEnd = 0;
     TickTime dragOrigSourceIn = 0;
     TickTime dragGrabOffset = 0;
+    int dragOrigTrackIdx = 0;
+    TrackType dragOrigTrackType = TrackType::Video;
+    TickTime dragLastAppliedDelta = 0;
+    int dragLastVideoTrackDelta = 0;
+    int dragLastAudioTrackDelta = 0;
+    bool dragPendingSingleSelect = false;
     bool snapActive = false;
     TickTime snapLineTick = 0;
     bool dragSnapshotPushed = false;
     float dragMouseDownX = 0.0f, dragMouseDownY = 0.0f;
     std::string liveEditTooltip;
+
+    struct MultiDragItem {
+        EntityId clipId = 0;
+        TrackType type = TrackType::Video;
+        int origTrackIdx = 0;
+        TickTime origStart = 0;
+    };
+    std::vector<MultiDragItem> multiDragItems;
+    std::unordered_set<EntityId> marqueeBaseSelection;
 
     bool resizingTrack = false;
     TrackType resizeTrackType = TrackType::Video;
@@ -219,7 +250,7 @@ struct AppState {
     double tlPrevSecPerPx = 0.015;
     TickTime tlPrevScrollTick = 0;
 
-    // Effect Controls state
+    // Inspector state
     std::string expandedGraphParam;
     ActiveGraphState graphState;
     double ecSecPerPx = 0.012;
@@ -512,6 +543,25 @@ struct AppState {
             else for (EntityId gid : grp) selectedClipIds.insert(gid);
         }
         primarySelectedClipId = id;
+    }
+
+    void SelectClipsWithLink(EntityId id) {
+        if (linkedSelection) SelectClipGroup(id);
+        else SelectSingleClip(id);
+    }
+
+    void ApplyPreferences() {
+        audioScrubbing = prefs.audioScrubbing;
+        masterVolumeDb = prefs.masterVolumeDb;
+        playbackDownsample = prefs.defaultPlaybackDownsample;
+        loopPlayback = prefs.loopPlayback;
+        highQualityPlayback = prefs.highQualityPlayback;
+        showDroppedFrameIndicator = prefs.showDroppedFrameIndicator;
+        snapEnabled = prefs.snapEnabled;
+        linkedSelection = prefs.linkedSelection;
+        showVideoThumbnails = prefs.showVideoThumbnails;
+        showAudioWaveforms = prefs.showAudioWaveforms;
+        showFxBadges = prefs.showFxBadges;
     }
 };
 

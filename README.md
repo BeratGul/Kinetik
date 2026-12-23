@@ -7,7 +7,7 @@
     <img src="https://img.shields.io/badge/Renderer-Direct3D%2011-066CE7?style=flat-square" alt="Direct3D 11" />
     <img src="https://img.shields.io/badge/Export-NVENC%20Zero--Copy-76B900?style=flat-square" alt="NVENC Zero-Copy" />
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/Release-v0.1--alpha-2EA44F?style=flat-square" alt="v0.1-alpha" />
+    <img src="https://img.shields.io/badge/Release-v0.2--alpha-2EA44F?style=flat-square" alt="v0.2-alpha" />
   </p>
 </div>
 
@@ -38,7 +38,17 @@ Kinetik is a standalone desktop NLE built from scratch in modern C++20 with zero
 
 ---
 
-## Key Features (0.1 Alpha)
+## What's New in 0.2 Alpha
+
+- **Redesigned workspace:** new layout, SVG icons rendered at exact pixel size, Source Sans Pro interface font, and restyled Timeline, Project, Program, Source, Tools and Audio Meters panels. Panels now scale together when the window is resized.
+- **Text clips:** font, size, alignment, stroke, shadow and background, composited on the GPU.
+- **Preferences:** saved settings for general, appearance, audio, playback, timeline, auto save and memory.
+- **Timeline editing:** move several selected clips at once, across tracks, with linked clips kept together.
+- **Drop-frame timecode:** `HH;MM;SS;FF` for 29.97 and 59.94 fps.
+
+Not available yet: the Pen, Rectangle, Object Mask, Generative and Caption Tracks buttons are placeholders, and several Source monitor buttons (Play, Overwrite, Add Marker, Export Frame) have no action.
+
+## Key Features
 
 | Area | Highlights |
 | :--- | :--- |
@@ -46,7 +56,7 @@ Kinetik is a standalone desktop NLE built from scratch in modern C++20 with zero
 | **Zero-Copy Export** | Direct `D3D11 -> NVENC` (`AV_PIX_FMT_D3D11`) encoding for H.264 and H.265/HEVC without CPU readback or `sws_scale`, lockstep A/V interleaving for low memory use on long exports, `Quality` / `Balanced` / `Fast` presets, and multithreaded `libx264` / `libx265` fallback. |
 | **Multi-Track Audio** | Automatic multi-stream container probing (`A1`, `A2`, `A3`...), single-pass waveform generation across all audio streams, bounded LRU `PagedAudioCache` (~48 MB cap per stream), N-clip link groups (`V1 + A1 + A2 + A3...`), `Alt+Click` single-track selection, and stream badges. |
 | **Audio DSP & Speed Ramps** | Real-time Audio Time Remapping (Varispeed and WSOLA pitch-preserving), linear-time Volume/Pan/Lowpass/Highpass keyframes, Constant Power fades, and live audio scrubbing. |
-| **Editing UI** | Docked dark studio workspace with pure-black separators, Effect Controls with Bezier keyframe & velocity graphs, Source/Program/Trim monitors, dynamic zoom/scroll rail, editable Keyboard Shortcuts, standalone procedural vector icons, and `.kproj` JSON project persistence. |
+| **Editing UI** | Docked dark studio workspace with pure-black separators, Effect Controls with Bezier keyframe & velocity graphs, Source/Program/Trim monitors, dynamic zoom/scroll rail, editable Keyboard Shortcuts, standalone SVG icons, and `.kproj` JSON project persistence. |
 
 ---
 
@@ -83,7 +93,7 @@ flowchart LR
 ## Quick Start
 
 ### Pre-Built Binary
-Download `Kinetik-v0.1-alpha-win64.zip` from the **v0.1-alpha** Release, extract it, and run `Kinetik.exe`.
+The latest pre-built download is **v0.1-alpha** (`Kinetik-v0.1-alpha-win64.zip` on the Releases page). For 0.2, build from source as shown below.
 
 ### Build from Source
 
@@ -97,7 +107,15 @@ Dependencies (Dear ImGui, `nlohmann/json`, FFmpeg dev/runtime binaries) are fetc
 
 ---
 
-## Verification Summary (v0.1-alpha)
+## Third-Party Assets
 
-- **Unit & Integration Suite (`kinetik_tests.exe`):** `20/20` passed (time math, Bezier graph range freeze, commands & undo/redo, overlap-safe clip lookup, DSP & linear-time filters, GPU blur/crop/blend, D3D11VA zero-copy decode, unlimited-length paged audio, playback FIFO scheduling, keyboard shortcuts persistence, multi-track audio linking/mixing, and zero-copy NVENC export).
-- **1080p60 Zero-Copy Export Benchmark:** `hevc_nvenc` Fast reached **`546.2 fps`** (`zc=YES`, post-warmup) and `h264_nvenc` Balanced completed with `zc=YES`.
+- Source Sans Pro by Adobe, under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
+
+Kinetik is an independent project and is not affiliated with or endorsed by Adobe.
+
+---
+
+## Verification Summary (v0.2-alpha)
+
+- **Unit & Integration Suite (`kinetik_tests.exe`):** `23/23` passed (time math, Bezier graph range freeze, commands & undo/redo, overlap-safe clip lookup, DSP & linear-time filters, GPU blur/crop/blend, D3D11VA zero-copy decode, unlimited-length paged audio, playback FIFO scheduling, keyboard shortcuts persistence, multi-track audio linking/mixing, text clips, preferences persistence, and zero-copy NVENC export).
+- **1080p60 Zero-Copy Export Benchmark (measured on v0.1-alpha):** `hevc_nvenc` Fast reached **`546.2 fps`** (`zc=YES`, post-warmup) and `h264_nvenc` Balanced completed with `zc=YES`.

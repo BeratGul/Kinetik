@@ -56,14 +56,25 @@ inline std::string FormatTimecode(TickTime ticks, Rational fps) {
     if (ticks < 0) ticks = 0;
     const double fpsD = fps.IsValid() ? fps.ToDouble() : 30.0;
     const int64_t nominalFps = std::max<int64_t>(1, static_cast<int64_t>(std::llround(fpsD)));
-    const int64_t totalFrames = std::max<int64_t>(0, static_cast<int64_t>(std::floor(TicksToSeconds(ticks) * fpsD + 1e-6)));
+    int64_t totalFrames = std::max<int64_t>(0, static_cast<int64_t>(std::floor(TicksToSeconds(ticks) * fpsD + 1e-6)));
+    // NTSC 29.97 / 59.94 use drop-frame numbering (HH;MM;SS;FF): skip 2 (or 4) labels every minute except each tenth.
+    const bool dropFrame = fps.den == 1001 && (nominalFps == 30 || nominalFps == 60);
+    if (dropFrame) {
+        const int64_t drop = nominalFps / 15;
+        const int64_t perMin = nominalFps * 60 - drop;
+        const int64_t per10Min = perMin * 10 + drop;
+        const int64_t tens = totalFrames / per10Min;
+        const int64_t rem = totalFrames % per10Min;
+        totalFrames += drop * 9 * tens;
+        if (rem >= drop) totalFrames += drop * ((rem - drop) / perMin);
+    }
     const int64_t ff = totalFrames % nominalFps;
     const int64_t totalSecs = totalFrames / nominalFps;
     const int64_t ss = totalSecs % 60;
     const int64_t mm = (totalSecs / 60) % 60;
     const int64_t hh = totalSecs / 3600;
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%02lld:%02lld:%02lld:%02lld",
+    std::snprintf(buf, sizeof(buf), dropFrame ? "%02lld;%02lld;%02lld;%02lld" : "%02lld:%02lld:%02lld:%02lld",
                   static_cast<long long>(hh),
                   static_cast<long long>(mm),
                   static_cast<long long>(ss),

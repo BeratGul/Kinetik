@@ -446,8 +446,10 @@ inline void DrawWaveformMiniIcon(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
     }
 }
 
-inline void DrawFocusBorder(ImDrawList* dl, ImVec2 p0, ImVec2 p1) {
-    dl->AddRect(ImVec2(p0.x + 0.5f, p0.y + 0.5f), ImVec2(p1.x - 0.5f, p1.y - 0.5f), kColFocusRing, 0.0f, 0, 1.0f);
+// Ring handle used by the zoom/scroll rails.
+inline void DrawRailHandle(ImDrawList* dl, ImVec2 c, bool hot, ImU32 ringCol = IM_COL32(184, 184, 184, 255)) {
+    dl->AddCircleFilled(c, 6.0f, IM_COL32(22, 22, 22, 255), 20);
+    dl->AddCircle(c, 5.5f, hot ? IM_COL32(255, 255, 255, 255) : ringCol, 20, 2.0f);
 }
 
 // Reusable horizontal zoom/scroll bar: o========o
@@ -471,8 +473,6 @@ inline bool DrawZoomScrollRail(
 {
     const float w = std::max(60.0f, width);
     const ImVec2 p1(p0.x + w, p0.y + height);
-    dl->AddRectFilled(p0, p1, IM_COL32(22, 22, 22, 255));
-    dl->AddLine(p0, ImVec2(p1.x, p0.y), kColBorder);
 
     const double safeMaxSpp = std::max(0.5, maxSecPerPx);
     const double safeMinSpp = 0.0002;
@@ -499,25 +499,27 @@ inline bool DrawZoomScrollRail(
     const float tx0 = railX0 + ((maxStartSec > 1e-6) ? static_cast<float>(startSec / maxStartSec) * availTrack : 0.0f);
     const float tx1 = tx0 + thumbW;
 
-    // Track groove
-    dl->AddRectFilled(ImVec2(railX0, cy - 2.0f), ImVec2(railX0 + railW, cy + 2.0f), IM_COL32(38, 38, 40, 255), 2.0f);
-    // Thumb bar
-    dl->AddRectFilled(ImVec2(tx0, cy - 3.5f), ImVec2(tx1, cy + 3.5f), IM_COL32(90, 90, 94, 255), 3.0f);
-    // Left & right circular zoom handles
-    const float hr = 5.0f;
-    dl->AddCircleFilled(ImVec2(tx0, cy), hr, IM_COL32(30, 30, 32, 255), 12);
-    dl->AddCircle(ImVec2(tx0, cy), hr, IM_COL32(180, 180, 184, 255), 12, 1.5f);
-    dl->AddCircleFilled(ImVec2(tx1, cy), hr, IM_COL32(30, 30, 32, 255), 12);
-    dl->AddCircle(ImVec2(tx1, cy), hr, IM_COL32(180, 180, 184, 255), 12, 1.5f);
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool hov = ImGui::IsMouseHoveringRect(p0, p1);
+    const bool hovThumb = hov && (mouse.x >= tx0 - 6.5f && mouse.x <= tx1 + 6.5f);
+
+    // Flat groove, lighter thumb, ring handles at both ends of the thumb
+    const float hh = std::min(6.0f, height * 0.5f);
+    dl->AddRectFilled(ImVec2(p0.x, cy - hh), ImVec2(p1.x, cy + hh), kColRailGroove);
+    dl->AddRectFilled(ImVec2(tx0, cy - hh), ImVec2(tx1, cy + hh),
+                      (dragMode == 3 || hovThumb) ? IM_COL32(92, 92, 92, 255) : kColRailThumb);
+    const bool hovL = (dragMode == 1) || (hov && std::fabs(mouse.x - tx0) <= 6.5f);
+    const bool hovR = (dragMode == 2) || (hov && std::fabs(mouse.x - tx1) <= 6.5f);
+    DrawRailHandle(dl, ImVec2(tx0, cy), hovL);
+    DrawRailHandle(dl, ImVec2(tx1, cy), hovR);
 
     ImGui::SetCursorScreenPos(p0);
     ImGui::PushID(id);
     ImGui::InvisibleButton("##zrail", ImVec2(w, height));
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const bool hov = ImGui::IsItemHovered();
+    const bool hovBtn = ImGui::IsItemHovered();
     bool changed = false;
 
-    if (hov && ImGui::IsMouseClicked(0)) {
+    if (hovBtn && ImGui::IsMouseClicked(0)) {
         if (std::fabs(mouse.x - tx0) <= 6.5f) dragMode = 1;
         else if (std::fabs(mouse.x - tx1) <= 6.5f) dragMode = 2;
         else if (mouse.x >= tx0 && mouse.x <= tx1) dragMode = 3;
@@ -565,6 +567,73 @@ inline bool DrawZoomScrollRail(
             dragMode = 0;
         }
     }
+    ImGui::PopID();
+    return changed;
+}
+
+// Styled dark rounded bordered dropdown matching studio reference aesthetics.
+inline bool DrawStudioCombo(
+    const char* id,
+    int* currentIdx,
+    const char* const* items,
+    int count,
+    float width = 0.0f,
+    bool dimmed = false)
+{
+    if (!currentIdx || !items || count <= 0) return false;
+    const int cur = std::clamp(*currentIdx, 0, count - 1);
+    const float w = (width > 1.0f) ? width : ImGui::CalcItemWidth();
+    const float h = Px(23.0f);
+
+    ImGui::PushID(id);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    const bool clicked = ImGui::InvisibleButton("##scbtn", ImVec2(w, h));
+    const bool hov = ImGui::IsItemHovered();
+    const std::string popId = std::string("##scpop_") + id;
+    if (clicked) ImGui::OpenPopup(popId.c_str());
+    const bool open = ImGui::IsPopupOpen(popId.c_str());
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 bgCol = dimmed ? IM_COL32(47, 47, 47, 255) : ((hov || open) ? IM_COL32(24, 24, 24, 255) : kColBgInput);
+    const ImU32 brCol = open ? kColFocusRing : (hov ? IM_COL32(80, 80, 80, 255) : (dimmed ? IM_COL32(64, 64, 64, 255) : kColBorderInput));
+    dl->AddRectFilled(p0, p1, bgCol, Px(4.0f));
+    dl->AddRect(p0, p1, brCol, Px(4.0f), 0, 1.0f);
+
+    const ImU32 txtCol = dimmed ? kColDisabled : ((hov || open) ? kColTextBright : kColText);
+    dl->PushClipRect(ImVec2(p0.x + 6.0f, p0.y), ImVec2(p1.x - Px(18.0f), p1.y), true);
+    DrawTextAt(dl, nullptr, kFontSmall, p0.x + Px(8.0f), p0.y + h * 0.5f, txtCol, items[cur]);
+    dl->PopClipRect();
+
+    // Crisp vector 'v' chevron
+    const float cx = p1.x - Px(13.0f);
+    const float cy = p0.y + h * 0.5f;
+    const ImVec2 chev[3] = { { cx - Px(4.0f), cy - 2.0f }, { cx, cy + 2.0f }, { cx + Px(4.0f), cy - 2.0f } };
+    dl->AddPolyline(chev, 3, dimmed ? kColDisabled : kColIcon, 0, 1.8f);
+
+    bool changed = false;
+    ImGui::SetNextWindowPos(ImVec2(p0.x, p1.y + 2.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::max(w, 110.0f), 0.0f), ImVec2(420.0f, 340.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 5.0f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.145f, 0.145f, 0.153f, 0.99f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.282f, 0.282f, 0.298f, 1.0f));
+    if (ImGui::BeginPopup(popId.c_str())) {
+        for (int i = 0; i < count; ++i) {
+            const bool isSel = (i == cur);
+            if (ImGui::Selectable(items[i], isSel, 0, ImVec2(0.0f, 20.0f))) {
+                if (i != *currentIdx) {
+                    *currentIdx = i;
+                    changed = true;
+                }
+            }
+            if (isSel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopID();
     return changed;
 }

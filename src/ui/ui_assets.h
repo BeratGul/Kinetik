@@ -6,7 +6,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 
 namespace kinetik::ui {
 
@@ -21,6 +24,8 @@ enum class UiIcon : size_t {
     Search,
     Speaker,
     Fullscreen,
+    Flask,
+    SearchSparkle,
     // Tools rail
     ToolSelect,
     ToolTrackSelect,
@@ -34,10 +39,14 @@ enum class UiIcon : size_t {
     ToolHand,
     ToolType,
     ToolZoom,
+    ToolObjectMask,
+    ToolGenerate,
     ToolFlyout,
     // Timeline toolbar & track headers
+    NestSequence,
     Snap,
     LinkedSelection,
+    CaptionTracks,
     AddMarker,
     Wrench,
     Insert,
@@ -52,10 +61,14 @@ enum class UiIcon : size_t {
     AudioMute,
     AudioSolo,
     AudioVol,
+    MixCollapse,
     TabMenu,
+    Close,
     // Monitors
     MarkIn,
     MarkOut,
+    GotoIn,
+    GotoOut,
     GlobalFxMute,
     StepBack,
     Play,
@@ -64,6 +77,15 @@ enum class UiIcon : size_t {
     Loop,
     Snapshot,
     Plus,
+    Rulers,
+    Guides,
+    PrevPage,
+    NextPage,
+    FilmStrip,
+    Waveform,
+    VideoAndAudio,
+    SearchInSource,
+    ProxyToggle,
     // Project panel
     ListView,
     IconView,
@@ -118,25 +140,30 @@ struct IconTexture {
     float height = 0.0f;
 };
 
+class SvgRasterizer;
+
 class UiAssets {
 public:
+    UiAssets();
+    ~UiAssets();
     bool Initialize(ID3D11Device* device);
 
-    const IconTexture* GetIcon(UiIcon id) const noexcept {
-        const size_t idx = static_cast<size_t>(id);
-        if (idx >= icons_.size() || !icons_[idx].srv) return nullptr;
-        return &icons_[idx];
-    }
+    // Returns the icon rasterized at exactly `px` pixels (SVGs are rendered once per size and cached).
+    const IconTexture* GetIcon(UiIcon id, int px) const;
 
     const std::string& FontRegularPath() const noexcept { return fontRegularPath_; }
     const std::string& FontBoldPath() const noexcept { return fontBoldPath_; }
-    int LoadedIconCount() const noexcept { return loadedCount_; }
+    const std::string& MenuFontPath() const noexcept { return fontMenuPath_; }
 
 private:
-    std::array<IconTexture, static_cast<size_t>(UiIcon::Count)> icons_{};
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    std::unique_ptr<SvgRasterizer> svg_;
+    IconTexture logo_;
+    std::array<const char*, static_cast<size_t>(UiIcon::Count)> svgBodies_{};
+    mutable std::unordered_map<uint32_t, IconTexture> iconCache_; // (icon << 16 | px) -> texture
     std::string fontRegularPath_;
     std::string fontBoldPath_;
-    int loadedCount_ = 0;
+    std::string fontMenuPath_;
 };
 
 // Draws a loaded icon texture centered at `center`, fit inside `boxSize` px.

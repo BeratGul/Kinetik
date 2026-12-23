@@ -1,4 +1,5 @@
 #include "ui/export_dialog.h"
+#include "ui/icons.h"
 #include "media/exporter.h"
 
 #include <windows.h>
@@ -69,13 +70,17 @@ void DrawExportDialog(AppState& state, GpuCompositor& compositor) {
                 }
             }
             const char* codecItems[] = { "H.264 (MP4)", "H.265 / HEVC (MP4)" };
-            ImGui::Combo("Video Codec", &codecChoice, codecItems, 2);
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Video Codec"); ImGui::SameLine(130.0f);
+            icons::DrawStudioCombo("##expCodec", &codecChoice, codecItems, 2, 260.0f);
             const char* presetItems[] = { "Quality (Slower)", "Balanced (Recommended)", "Fast (Max Speed)" };
-            ImGui::Combo("Speed Preset", &presetChoice, presetItems, 3);
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Speed Preset"); ImGui::SameLine(130.0f);
+            icons::DrawStudioCombo("##expPreset", &presetChoice, presetItems, 3, 260.0f);
             const char* resItems[] = { "Match Sequence", "1920 x 1080", "1280 x 720", "3840 x 2160" };
-            ImGui::Combo("Resolution", &resChoice, resItems, 4);
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Resolution"); ImGui::SameLine(130.0f);
+            icons::DrawStudioCombo("##expRes", &resChoice, resItems, 4, 260.0f);
             const char* rangeItems[] = { "Entire Sequence", "Sequence In to Out" };
-            ImGui::Combo("Source Range", &rangeChoice, rangeItems, 2);
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Source Range"); ImGui::SameLine(130.0f);
+            icons::DrawStudioCombo("##expRange", &rangeChoice, rangeItems, 2, 260.0f);
             ImGui::SliderInt("Video Bitrate (Mbps)", &bitrateMbps, 2, 80);
             ImGui::Checkbox("Use NVIDIA NVENC Hardware Encoder (D3D11 Zero-Copy)", &preferNvenc);
             ImGui::Separator();

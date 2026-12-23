@@ -115,6 +115,28 @@ struct CropParams {
     KeyframedParam bottom{ 0.0 }; // 0..100%
 };
 
+struct TextParams {
+    bool enabled = false;
+    std::string text = "New Text";
+    std::string fontFamily = "Segoe UI";
+    float fontSize = 72.0f;
+    bool bold = true;
+    bool italic = false;
+    int alignment = 1; // 0 = Left, 1 = Center, 2 = Right
+    float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    bool strokeEnabled = false;
+    float strokeWidth = 4.0f;
+    float strokeColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    bool shadowEnabled = true;
+    float shadowOffsetX = 3.0f;
+    float shadowOffsetY = 3.0f;
+    float shadowColor[4] = { 0.0f, 0.0f, 0.0f, 0.7f };
+    bool bgEnabled = false;
+    float bgPadding = 18.0f;
+    float bgColor[4] = { 0.0f, 0.0f, 0.0f, 0.6f };
+    float lineSpacing = 1.15f;
+};
+
 struct AudioParams {
     KeyframedParam volumeDb{ 0.0 };       // dB (-60..+12)
     double clipGainDb = 0.0;              // static Audio Gain (-48..+24 dB)
@@ -151,6 +173,7 @@ struct Clip {
     ColorParams colorGrade;
     BlurParams blur;
     CropParams crop;
+    TextParams text;
     AudioParams audio;
 
     constexpr TickTime TimelineEnd() const noexcept { return timelineStart + duration; }
@@ -173,6 +196,7 @@ struct Clip {
     double InstantSpeedRate(TickTime seqTick) const;
     bool HasActiveEffects() const noexcept;
     bool IsLinked() const noexcept { return linkGroupId != 0 || linkedClipId != 0; }
+    bool IsTextClip() const noexcept { return text.enabled; }
 };
 
 struct Track {
